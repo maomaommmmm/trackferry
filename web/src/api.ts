@@ -58,7 +58,7 @@ export interface CommentsPage { on: boolean; matched?: 'id' | 'original' | 'cove
 export interface CommentsPrefs { on: boolean; covers: boolean }
 /** A music server people added, as one of the online platforms. */
 export type ServerSource = `subsonic-${string}`;
-export type OnlineSource = 'kuwo' | 'kugou' | 'migu' | 'netease' | ServerSource;
+export type OnlineSource = 'lx' | 'kuwo' | 'kugou' | 'migu' | 'netease' | ServerSource;
 
 /** An album or an artist found online: opened, it is the list "album:netease:ID" / "artist:netease:ID". */
 export interface OnlineShelf { kind: 'album' | 'artist'; id: string; source: string; origin?: string; name: string; artist?: string; cover?: string; songs?: number; albums?: number; released_ms?: number }
@@ -391,7 +391,7 @@ export interface Command {
 /** Online audio: about 128 kbps, or 320 kbps where the platform has it. */
 export type Quality = 'standard' | 'high';
 
-export type LayerName = 'library' | 'kuwo' | 'kugou' | 'migu' | 'netease' | 'xiaomi' | ServerSource;
+export type LayerName = 'library' | 'lx' | 'kuwo' | 'kugou' | 'migu' | 'netease' | 'xiaomi' | ServerSource;
 export type LayerState = 'hit' | 'miss' | 'ambiguous' | 'restricted' | 'error' | 'timeout' | 'disabled' | 'open' | 'skipped' | 'asking';
 
 export interface Candidate {
@@ -425,6 +425,9 @@ export interface Route {
   decision: 'local' | 'online' | 'native';
   reason?: string;
   source?: 'library' | OnlineSource;
+  /** For 洛雪: the platform whose song this is, and its name. */
+  platform?: string;
+  platform_name?: string;
   origin?: string;
   title?: string;
   artist?: string;
@@ -1391,6 +1394,9 @@ export const api = {
   setCastMP3: (mp3: boolean) => request<{ cast_mp3: boolean }>('PUT', '/api/library/cast', { mp3 }),
   sources: () => request<{ sources: SourceHealth[] }>('GET', '/api/sources'),
   setSource: (name: string, enabled: boolean) => { sources.turn++; return request<{ sources: SourceHealth[] }>('PATCH', `/api/sources/${name}`, { enabled }).finally(() => { sources.turn++; }); },
+  setSourceOrder: (order: string[]) => request<{ sources: SourceHealth[] }>('PUT', '/api/sources/order', { order }),
+  lx: () => request<{ lx: LxSetting }>('GET', '/api/lx'),
+  saveLx: (url: string, user: string, password: string) => request<{ lx: LxSetting; sources: SourceHealth[] }>('PUT', '/api/lx', { url, user, password }),
   press: (id: string, action: Press, with_: { volume?: number; mode?: PlayMode; position?: number; run_id?: number } = {}, signal?: AbortSignal) => request<void>('POST', `/api/devices/${encodeURIComponent(id)}/control`, { action, ...with_ }, signal),
   controls: (id: string) => request<Controls>('GET', `/api/devices/${encodeURIComponent(id)}/control`),
   queue: (id: string, from = 0) => request<Queue>('GET', `/api/devices/${encodeURIComponent(id)}/queue?from=${from}`).then((q) => {
@@ -1526,3 +1532,5 @@ export function captchaURL(rev: number) {
 export function qrImageURL(id: string, backup = false) {
   return `/api/xiaomi/qr.png?id=${encodeURIComponent(id)}${backup ? '&backup=1' : ''}`;
 }
+
+export interface LxSetting { url: string; user: string; has_password: boolean; ready: boolean }

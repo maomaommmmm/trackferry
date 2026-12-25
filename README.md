@@ -1,3 +1,5 @@
+> **本分支说明**：基于上游 `madrays/trackferry` v1.31.0，合并了 `workroom2008/trackferry` 的洛雪（LX Music）音源与「找不到不出声」改动。用 `TRACKFERRY_LX_URL` / `TRACKFERRY_LX_USER` / `TRACKFERRY_LX_PASSWORD` 配置自建 lxserver，镜像由本仓库的 GitHub Actions 构建到 `ghcr.io/<本仓库>:latest`。
+
 <!-- readme:hero -->
 <p align="center"><img src="docs/images/poster-hero.webp" alt="TrackFerry · 家里的喇叭，都听你的。手机翻曲库，电脑同步显示《Mojito》的歌词" width="816"></p>
 

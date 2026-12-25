@@ -1,7 +1,7 @@
 import type { Candidate, Layer, LayerName, LayerState, Route, RunOutcome, TakeoverRun } from './api';
 
-export const stops: LayerName[] = ['library', 'kuwo', 'kugou', 'migu', 'netease', 'xiaomi'];
-const builtIn: Record<string, string> = { library: '曲库', kuwo: '酷我', kugou: '酷狗', migu: '咪咕', netease: '网易云', xiaomi: '小爱', link: '外部音频', online: '在线音源' };
+export const stops: LayerName[] = ['library', 'lx', 'kuwo', 'kugou', 'migu', 'netease', 'xiaomi'];
+const builtIn: Record<string, string> = { library: '曲库', lx: '洛雪', kuwo: '酷我', kugou: '酷狗', migu: '咪咕', netease: '网易云', xiaomi: '小爱', link: '外部音频', online: '在线音源' };
 /** Names of the music servers people added, learnt from whatever lists the platforms. */
 const named: Record<string, string> = {};
 /** The software each of those servers runs, for its logo: navidrome, gonic… */
@@ -214,4 +214,12 @@ export function pushed(run?: TakeoverRun | null): Route | null {
   if (!s) return null;
   const src: Lane = s.online ? (onlineFrom(s.online, s.source) as Lane | undefined) ?? 'online' : s.track_id ? 'library' : 'link';
   return { preview: false, decision: 'local', source: src, origin: resolveOrigin(src, s.origin), online: s.online, ms: 0, layers: [], track_id: s.track_id, list: s.list, title: s.title, artist: s.artist, album: s.album, cover: s.cover, duration_ms: s.duration_ms } as unknown as Route;
+}
+
+/** What played, in words the page can show: 洛雪's songs name the platform they came from. */
+export function playedBy(r: Route | null | undefined): string {
+  if (!r) return stopLabel.library;
+  const base = stopLabel[r.source ?? 'library'];
+  if (r.source === 'lx' && r.platform_name) return `${base}·${r.platform_name}`;
+  return base;
 }

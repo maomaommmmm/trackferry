@@ -60,8 +60,8 @@ export function restoreSearch(source: Source) {
   keptKind = KINDS.find(([key]) => key === source.kind)?.[0] ?? 'all';
 }
 
-/** What the search page opens with: looked up online already. */
-export function lookFor(w: string) { keptQ = keptAsked = w; keptSide = 'online'; }
+/** What the search page opens with: the given side looked up already, online unless it says otherwise. */
+export function lookFor(w: string, online = true) { keptQ = w; keptAsked = online ? w : ''; keptSide = online ? 'online' : 'here'; }
 
 const low = (s: string) => s.toLowerCase().replace(/\s+/g, '');
 /** 歌名去掉括号和破折号后面的说明、标点和空格：「明天，你好-《加油吧实习生》插曲」和「明天你好 (Cover)」都是「明天你好」。 */

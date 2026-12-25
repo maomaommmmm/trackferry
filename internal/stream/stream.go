@@ -254,8 +254,41 @@ type item struct {
 	expires    time.Time
 	here       bool   // heard in a browser, not on a speaker
 	tail       string // key in tails; empty for downloads and speakers
-	speech     bool   // short-lived AI reply
+
+	mu         sync.Mutex // over data and filling, which the serving itself sets
+	filling    bool       // a first whole pull is draining the song into memory
+	speech     bool       // short-lived AI reply
 	speechSize int64
+}
+
+// whole is the song held in memory, when it is all there.
+func (it *item) whole() []byte {
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	return it.data
+}
+
+// keepWhole holds a whole song in memory. A false report means someone got there first.
+func (it *item) keepWhole(b []byte) bool {
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	if it.data != nil {
+		return false
+	}
+	it.data = b
+	it.filling = false
+	return true
+}
+
+// claimFill takes the one right to drain a song into memory.
+func (it *item) claimFill() bool {
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	if it.data != nil || it.filling {
+		return false
+	}
+	it.filling = true
+	return true
 }
 
 // Server registers and serves streams.
@@ -562,10 +595,18 @@ func (h *Handle) SpeechDelivered() bool {
 // Opener opens remote audio; rng is the speaker's Range header ("" = everything).
 type Opener func(ctx context.Context, rng string) (*http.Response, error)
 
-// Proxy registers remote MP3 audio, fetched on demand. The speaker never sees its address.
-func (s *Server) Proxy(open Opener, label string, d time.Duration) (*Handle, error) {
-	return s.register(proxied(open, label, d), ".mp3")
+// Proxy registers remote audio, fetched on demand. The speaker never sees its address. ctype is
+// the type asked for; when empty, the bytes themselves decide it, so an mp3 under another name
+// or an Ogg is not announced as something the speaker may refuse. d may be 0 when the length is
+// not known to be right.
+func (s *Server) Proxy(open Opener, label string, d time.Duration, ctype string) (*Handle, error) {
+	if ctype == "" {
+		open = sniffer(open)
+	}
+	return s.register(&item{h: &Handle{Label: label, Duration: d}, open: open, ctype: ctype}, ".mp3")
 }
+
+// proxied is remote audio as it was announced before the type was told: MP3.
 
 // CastFormat reports whether a media URL and its advertised content type can be formed.
 func CastFormat(format string) bool { return audioTypes["."+format] != "" }
@@ -581,6 +622,34 @@ func (s *Server) ProxyFormat(open Opener, label string, d time.Duration, format 
 
 func proxied(open Opener, label string, d time.Duration) *item {
 	return &item{h: &Handle{Label: label, Duration: d}, open: open, ctype: "audio/mpeg"}
+}
+
+// sniffer makes an opener say what its first bytes are: the platforms hand out their own
+// encodings, and a name or a header is no sign of them.
+func sniffer(open Opener) Opener {
+	return func(ctx context.Context, rng string) (*http.Response, error) {
+		resp, err := open(ctx, rng)
+		if err != nil || rng != "" || resp.StatusCode != http.StatusOK || resp.Body == nil {
+			return resp, err
+		}
+		head, _ := io.ReadAll(io.LimitReader(resp.Body, 3<<10))
+		resp.Body.Close()
+		resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(head), resp.Body))
+		resp.Header.Set("Content-Type", sniff(head))
+		return resp, nil
+	}
+}
+
+// sniff names the audio in the first bytes of a stream; unsniffable bytes are announced as a
+// binary file, which is what they were.
+func sniff(b []byte) string {
+	if len(b) >= 4 && (string(b[:4]) == "fLaC" || string(b[:4]) == "OggS") {
+		return map[bool]string{true: "audio/flac", false: "audio/ogg"}[string(b[:4]) == "fLaC"]
+	}
+	if len(b) >= 3 && string(b[:3]) == "ID3" || len(b) >= 2 && b[0] == 0xff && b[1]&0xe6 == 0xe2 {
+		return "audio/mpeg"
+	}
+	return "application/octet-stream"
 }
 
 // remote reports whether a song is a music server's rather than a file.
@@ -885,8 +954,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, it *item) {
 		s.middle(w, r, it)
 		return
 	}
-	if it.data != nil {
-		http.ServeContent(w, r, it.name, time.Time{}, bytes.NewReader(it.data))
+	if d := it.whole(); d != nil {
+		http.ServeContent(w, r, it.name, time.Time{}, bytes.NewReader(d))
 		return
 	}
 	if it.open != nil {
@@ -907,6 +976,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, it *item) {
 	http.ServeContent(w, r, it.name, fi.ModTime(), f)
 }
 
+// wholeCap is the largest song a first whole pull keeps in memory for the pulls that follow.
+const wholeCap = 64 << 20
+
 // addressLike is a URL or a host:port, which may carry a token or the home address.
 var addressLike = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"']+|\b[\w.-]+:\d{2,5}\b`)
 
@@ -920,10 +992,25 @@ func withoutAddress(err error) string {
 }
 
 func (s *Server) proxy(w http.ResponseWriter, r *http.Request, it *item) {
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	resp, err := openAgain(ctx, it.open, r.Header.Get("Range"))
+	// A first whole request may outlive the speaker that made it: speakers sniff a file with
+	// several short pulls at different offsets before they play it, and every one of those is
+	// a whole address asked for again. So the first pull's source is not the speaker's to cut,
+	// and what the speaker does not take is drained into memory for the pulls that follow.
+	draining := fromStart(r.Header.Get("Range")) && it.claimFill()
+	// The lifeline and the read are two: a stalled read is cut on its own, while the lifeline
+	// carries the reopens, a speaker's hangup included for the pull that drains.
+	life, lcancel := context.WithCancel(r.Context())
+	if draining {
+		life, lcancel = context.WithCancel(context.Background())
+	}
+	defer lcancel()
+	read, readCancel := context.WithCancel(life)
+	defer readCancel()
+	resp, err := openAgain(read, it.open, r.Header.Get("Range"))
 	if err != nil {
+		if draining {
+			it.releaseFill()
+		}
 		if s.Log != nil && r.Context().Err() == nil {
 			s.Log.Warn("音频　来源中断", "音频", it.h.Label, "原因", withoutAddress(err))
 		}
@@ -936,7 +1023,10 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, it *item) {
 	}
 	if it.tail != "" {
 		if last, again := s.tails.take(it.tail, r.Header.Get("Range")); again {
-			if !more(resp, cancel, last) {
+			if !more(resp, readCancel, last) {
+				if draining {
+					it.releaseFill()
+				}
 				if r.Context().Err() == nil {
 					w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", last.off))
 					w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
@@ -962,21 +1052,51 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, it *item) {
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
-	if r.Method != http.MethodHead {
-		body := io.Reader(resp.Body)
-		st := s.steady(r.Context(), it, resp, cancel)
-		if st != nil {
-			defer st.Close()
-			body = st
+	if r.Method == http.MethodHead {
+		if draining {
+			it.releaseFill()
 		}
-		n, err := io.Copy(w, body)
-		if err != nil && st != nil && st.spent && it.tail != "" && st.end == st.total {
-			s.tails.remember(it.tail, st.off, st.total)
-		}
-		if s.Log != nil && !it.here {
-			s.Log.Info("音频　传完", "音频", it.h.Label, "字节", n, "完整", err == nil)
-		}
+		return
 	}
+	body := io.Reader(resp.Body)
+	var st *steady
+	var buf *bytes.Buffer
+	if st = s.steady(life, it, resp, readCancel); st != nil {
+		defer st.Close()
+		body = st
+		if draining && st.off == 0 && st.end == st.total && st.total > 0 && st.total <= wholeCap {
+			buf = bytes.NewBuffer(make([]byte, 0, st.total))
+			body = io.TeeReader(body, buf)
+		} else if draining {
+			it.releaseFill()
+		}
+	} else if draining {
+		it.releaseFill()
+	}
+	n, err := io.Copy(w, body)
+	if err != nil && st != nil && st.spent && it.tail != "" && st.end == st.total {
+		s.tails.remember(it.tail, st.off, st.total)
+	}
+	if s.Log != nil && !it.here {
+		s.Log.Info("音频　传完", "音频", it.h.Label, "字节", n, "完整", err == nil)
+	}
+	if buf != nil && st.body != nil { // a source that died for good is not asked again for the drain
+		io.Copy(io.Discard, body) // what the speaker did not take goes into memory, not to waste
+		if int64(buf.Len()) != st.total {
+			it.releaseFill() // the source did not give the whole song: nothing to keep
+		} else {
+			it.keepWhole(buf.Bytes())
+		}
+	} else if buf != nil {
+		it.releaseFill()
+	}
+}
+
+// releaseFill gives up the one right to drain a song into memory.
+func (it *item) releaseFill() {
+	it.mu.Lock()
+	it.filling = false
+	it.mu.Unlock()
 }
 
 // steady wraps a response so it survives its source breaking off; nil when the response does
