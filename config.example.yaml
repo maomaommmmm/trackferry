@@ -25,6 +25,11 @@ cast: true
 # 无损转 MP3 用的 ffmpeg，空着用 PATH 里的（TRACKFERRY_FFMPEG）；默认镜像里没有，要用 :ffmpeg 镜像
 # ffmpeg: /usr/bin/ffmpeg
 
+# 自己部署的洛雪音乐：填了就和其他平台一起找歌（TRACKFERRY_LX_URL 等）
+# lx:
+#   url: "http://192.168.1.10:9527/rest"
+#   user: "admin"
+#   password: ""
 # 音乐闹钟的法定放假安排，平时自动从 jsDelivr / GitHub 拉，不用填；这些都连不上时填一个
 # GitHub 加速地址或自己放的静态文件，{year} 换成年份（TRACKFERRY_HOLIDAY_URL）
 # holiday_url: https://你的加速服务/https://raw.githubusercontent.com/NateScarlet/holiday-cn/master/{year}.json

@@ -38,8 +38,9 @@ func (s *Server) netCover(w http.ResponseWriter, r *http.Request, id string) {
 	w.Write(b)
 }
 
-// A miss is asked for again after this; lyrics found are kept.
-const onlineLyricsAgain = 3 * 24 * time.Hour
+// A miss is asked for again after this short wait: a platform can fail one song today and
+// answer for it tomorrow. Lyrics found are kept.
+const onlineLyricsAgain = 10 * time.Minute
 
 // onlineLyrics gets an online song's lyrics: ?key=. The copy that really played first, then its own
 // platform; when that has none, the same way a library song's are found: the library's copy of the

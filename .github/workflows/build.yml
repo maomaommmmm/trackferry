@@ -1,0 +1,61 @@
+name: build
+
+# Builds the image from this repository and publishes it to GitHub's own registry.
+# The NAS pulls ghcr.io/<your-account>/trackferry:latest, so a push here is a release.
+# A release builds once and publishes latest plus a version tag (e.g. 1.32.0-lx) for rollback.
+# Branch pushes don't build — that made two runs of the same commit every release, for nothing.
+#
+# main is a mirror of upstream and is never built: what this repository adds lives on the
+# feature branches, and those are what a tag points at.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tags and labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=latest
+            type=semver,pattern={{version}}-lx
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.ci
+          # Only what the NAS runs: the frontend and Go stages cannot share layers across
+          # architectures, so a second platform nearly doubles the build for nothing.
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            COMMIT=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

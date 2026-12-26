@@ -583,7 +583,7 @@ func (c *Cache) Keep(ctx context.Context, f *online.Found, asked string, remote 
 	}
 	tmp := filepath.Join(c.audio, key+".part")
 	defer os.Remove(tmp)
-	n, ctype, err := c.download(ctx, tmp, maxSong, remote, form)
+	n, saved, err := c.download(ctx, tmp, maxSong, remote, form)
 	if err != nil {
 		if ctx.Err() == nil && e == nil {
 			c.note(s.Title, false, Reason(err))
@@ -601,9 +601,9 @@ func (c *Cache) Keep(ctx context.Context, f *online.Found, asked string, remote 
 		old = c.file(key)
 		delete(c.songs, key) // its name is free for the new file
 	}
-	ne := &entry{Song: s, File: freeName(c.audio, s, n, c.taken, extOf(form)), Size: n, UsedMS: time.Now().UnixMilli(), Type: ctype}
-	if form != "mp3" {
-		ne.Form = form
+	ne := &entry{Song: s, File: freeName(c.audio, s, n, c.taken, extOf(saved)), Size: n, UsedMS: time.Now().UnixMilli(), Type: typeOf(saved)}
+	if saved != "mp3" {
+		ne.Form = saved
 	}
 	if e != nil {
 		ne.Asked = e.Asked
@@ -645,11 +645,9 @@ var (
 )
 
 func (c *Cache) download(ctx context.Context, to string, most int64, remote Opener, form string) (int64, string, error) {
-	n, ctype, err := c.fetch(ctx, to, most, remote, form)
-	if err == nil && !strings.HasPrefix(ctype, "audio/") {
-		ctype = typeOf(form)
-	}
-	return n, ctype, err
+	// The second value is the format the bytes really are, which may differ from the
+	// form asked for: a 洛雪 song asked as MP3 is usually FLAC.
+	return c.fetch(ctx, to, most, remote, form)
 }
 
 func (c *Cache) fetch(ctx context.Context, to string, most int64, remote Opener, form string) (int64, string, error) {
@@ -675,23 +673,38 @@ func (c *Cache) fetch(ctx context.Context, to string, most int64, remote Opener,
 	if left, err := c.free(c.audio); err == nil && left < need+keepFree {
 		return 0, "", ErrDiskFull
 	}
-	var head [12]byte
-	if _, err := io.ReadFull(resp.Body, head[:]); err != nil {
+	// The head is read wide so the file is named by what it really is: a 洛雪 song is
+	// usually FLAC, not MP3. A body that ends inside the head is the whole song, and it
+	// is under 64 KB, so under the 100 KB a song must be.
+	var head [64 << 10]byte
+	var ext string
+	hn, rerr := io.ReadFull(resp.Body, head[:])
+	if rerr != nil && rerr != io.ErrUnexpectedEOF {
 		return 0, "", ErrShort
 	}
-	if !looksLike(head[:], form) {
-		if form != "mp3" {
-			return 0, "", ErrNotForm
+	if rerr == io.ErrUnexpectedEOF {
+		if !online.AudioHead(head[:hn]) {
+			return 0, "", ErrNotMP3
 		}
+		return 0, "", ErrTooSmall
+	}
+	// A form was asked for: the bytes must look like it. MP3 asks for nothing in
+	// particular — the bytes decide what the file really is.
+	if form != "mp3" && !looksLike(head[:], form) {
+		return 0, "", ErrNotForm
+	}
+	if !online.AudioHead(head[:]) {
 		return 0, "", ErrNotMP3
 	}
+	ext = sniffExt(head[:])
+	saved := strings.TrimPrefix(ext, ".") // the format the bytes really are
 	f, err := os.OpenFile(to, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 0, "", fmt.Errorf("%w：%v", ErrWrite, err)
 	}
-	rest := io.LimitReader(resp.Body, most) // one byte past most: too big
+	rest := io.LimitReader(resp.Body, most-(64<<10)+1) // one byte past most: too big
 	if size >= 0 {
-		rest = io.LimitReader(resp.Body, size-int64(len(head)))
+		rest = io.LimitReader(resp.Body, size-(64<<10))
 	}
 	w := &writeErr{w: f}
 	n, err := io.Copy(w, io.MultiReader(bytes.NewReader(head[:]), rest))
@@ -708,10 +721,7 @@ func (c *Cache) fetch(ctx context.Context, to string, most int64, remote Opener,
 	case n < minSong:
 		return n, "", ErrTooSmall
 	}
-	if t, _, _ := strings.Cut(ctype, ";"); strings.HasPrefix(t, "audio/") && form != "mp3" {
-		return n, strings.TrimSpace(t), nil
-	}
-	return n, "", nil
+	return n, saved, nil
 }
 
 // writeErr tells a full disk from a broken connection.

@@ -66,6 +66,24 @@ func freeName(dir string, s online.Saved, size int64, taken func(string) bool, e
 	}
 }
 
+// sniffExt names the extension a song's first bytes ask for; MP3 when nothing is recognised.
+func sniffExt(head []byte) string {
+	if len(head) >= 4 {
+		switch string(head[:4]) {
+		case "fLaC":
+			return ".flac"
+		case "OggS":
+			return ".ogg"
+		case "RIFF":
+			return ".wav"
+		}
+		if len(head) >= 12 && string(head[4:8]) == "ftyp" {
+			return ".m4a"
+		}
+	}
+	return ".mp3"
+}
+
 // ownName reports whether a name read from the index stays inside the folder.
 func ownName(name string) bool {
 	ext := filepath.Ext(name)
@@ -74,8 +92,8 @@ func ownName(name string) bool {
 
 // The forms a song is kept in: its file's extension, what it is sent as, how it begins.
 var (
-	audioExt = map[string]bool{".mp3": true, ".flac": true, ".wav": true, ".m4a": true, ".aac": true}
-	formType = map[string]string{"mp3": "audio/mpeg", "flac": "audio/flac", "wav": "audio/wav", "m4a": "audio/mp4", "aac": "audio/aac"}
+	audioExt = map[string]bool{".mp3": true, ".flac": true, ".ogg": true, ".wav": true, ".m4a": true, ".aac": true}
+	formType = map[string]string{"mp3": "audio/mpeg", "flac": "audio/flac", "ogg": "audio/ogg", "wav": "audio/wav", "m4a": "audio/mp4", "aac": "audio/aac"}
 )
 
 // extOf is the extension of a file in form; one not listed is kept as what it most likely is.
@@ -101,6 +119,8 @@ func looksLike(head []byte, form string) bool {
 	switch form {
 	case "flac":
 		return string(head[:4]) == "fLaC" || id3
+	case "ogg":
+		return string(head[:4]) == "OggS" || id3
 	case "wav":
 		return string(head[:4]) == "RIFF"
 	case "m4a":

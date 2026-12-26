@@ -18,6 +18,9 @@
 | `TRACKFERRY_HOLIDAY_URL` | `holiday_url` | 空 | 音乐闹钟“法定工作日 / 休息日”用的放假安排，平时依次从 jsDelivr 两个节点和 GitHub 拉开源项目 holiday-cn 的数据，缓存在 `data/holidays`，每 12 小时查一次，没拉成 1 小时后重试。这些都连不上时填一个 GitHub 加速地址或自己放的静态文件，`{year}` 换成年份，排在最前面试。一直拿不到某年数据时，那年先按普通周一到周五 / 周末响 |
 | `TRACKFERRY_MP3_CACHE_MB` | `mp3_cache_mb` | — | 已不再使用：转码的 MP3 和线上歌、封面共用一个缓存上限，在「设置 → 设备与安全 → 缓存与空间」里改。旧配置里留着也没关系 |
 | `TRACKFERRY_UPDATE_CHECK` | `update_check` | 开 | `off` 关闭定时检查新版本；页面上的手动检查仍可用 |
+| `TRACKFERRY_LX_URL` | `lx.url` | 空 | 自己部署的洛雪音乐（LX Music 服务端）的 Subsonic 地址，如 `http://192.168.1.10:9527/rest`。填了才会用它一起找歌 |
+| `TRACKFERRY_LX_USER` | `lx.user` | 空 | 洛雪账号 |
+| `TRACKFERRY_LX_PASSWORD` | `lx.password` | 空 | 洛雪账号的密码 |
 | 无，在管理页设置 | 无 | 直接连接 | 更新代理，“设置 → 关于”，只用于检查和下载更新 |
 | `TRACKFERRY_LOG` | 无 | 文字 | `json` 输出机器可读的日志 |
 | `TRACKFERRY_DEBUG` | 无 | 关 | 任意值打开调试日志，包含每个页面请求 |

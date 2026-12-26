@@ -90,9 +90,9 @@ function buildLanes(story: Story | null, activeOnline?: LayerName[]): SourceName
   }
   if (!hasHub && builtins.length === 0) builtins.push(...BUILTINS);
 
-  // 外部网址、平台还不清楚的在线歌各走自己的河道，不冒充曲库
-  const other = hitSource && hitSource !== 'library' && !servers.includes(hitSource) && !builtins.includes(hitSource) ? [hitSource] : [];
-  return ['library', ...servers, ...builtins, ...other, 'xiaomi'];
+  // 外部网址、平台还不清楚的在线歌各走自己的河道，不冒充曲库；洛雪固定占一条河道
+  const other = hitSource && hitSource !== 'library' && hitSource !== 'lx' && !servers.includes(hitSource) && !builtins.includes(hitSource) ? [hitSource] : [];
+  return ['library', 'lx', ...servers, ...builtins, ...other, 'xiaomi'];
 }
 
 /** 计算所有节点在宽屏（横向流转）与竖屏（纵向流转）下的归一化坐标。 */

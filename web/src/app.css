@@ -932,6 +932,18 @@ h1 { font-weight: 480; } h2 { font-weight: 520; } b { font-weight: 540; }
 @media (pointer: coarse) { :is(input, textarea, select):not([type=checkbox], [type=radio], [type=range]) { font-size: max(16px, 1em); } }
 .online-ask { margin-top: 12px; }
 
+/* Online sources: the number is the order they are asked in, and ↑ moves one up. */
+.source-up { border: 0; background: none; padding: 2px 6px; color: var(--ink3); font-size: 15px; line-height: 1; cursor: pointer; border-radius: 4px; transition: color .15s, background .15s; }
+.source-up:hover, .source-up:focus-visible { color: var(--ink); background: rgb(246 243 236 / .1); }
+.source-first { display: inline-block; padding: 2px 6px; color: var(--ink3); }
+
+/* 洛雪: three fields and a save, under the online sources. */
+.lx-form { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto; gap: 12px; align-items: end; margin-top: 14px; }
+.lx-form .field input { min-height: 40px; font-size: 15px; }
+.lx-form .kept-sure { display: flex; gap: 8px; align-items: center; padding-bottom: 2px; }
+.field-note { margin-top: 10px; color: var(--ink3); font-size: 14px; }
+@media (max-width: 720px) { .lx-form { grid-template-columns: minmax(0, 1fr); } }
+
 /* ---- glass ---- */
 .glass { position: relative; background: var(--glass-bg); -webkit-backdrop-filter: blur(18px) saturate(185%); backdrop-filter: blur(18px) saturate(185%); box-shadow: var(--glass-shadow); }
 .glass::before { content: ''; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none; background: var(--glass-border); -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
@@ -1116,7 +1128,6 @@ h1 { font-weight: 480; } h2 { font-weight: 520; } b { font-weight: 540; }
 .shell { overflow-x: clip; }
 
 /* ---- one search ---- */
-a.lib-search { display: flex; align-items: center; gap: 11px; min-height: 52px; padding: 0 20px; border-radius: 26px; color: var(--ink3); font-size: 17px; text-decoration: none; background: none; transition: transform .35s cubic-bezier(.3, 1.5, .5, 1); } a.lib-search svg { flex: none; color: var(--ink2); } a.lib-search:active { transform: scale(.98); } a.lib-search:hover { color: var(--ink2); }
 .sides { display: flex; height: 44px; margin-top: 18px; padding: 3px; border-radius: 22px; } .sides button { position: relative; flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: 19px; background: none; color: var(--ink2); font-size: 15px; font-weight: 520; } .sides button[aria-selected=true] { color: var(--ink); } .sides small { color: var(--ink3); font-size: 13px; }
 .sides { touch-action: pan-y; -webkit-user-select: none; user-select: none; } .sides .lens { top: 3px; bottom: 3px; border-radius: 19px; }
 .sides ~ section { margin-top: 10px; } .sides ~ section > .search-head:empty { display: none; } .sides ~ section > .search-head { justify-content: flex-end; } .search-none { padding: 34px 0; display: grid; justify-items: center; gap: 16px; } .sides ~ section > .ask-online { display: block; margin: 30px auto 0; }
