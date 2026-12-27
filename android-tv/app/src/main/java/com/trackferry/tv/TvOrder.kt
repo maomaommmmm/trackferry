@@ -19,6 +19,7 @@ internal object TvOrder {
     private var shuffled = false
 
     /** The play order follows the list, whatever the shuffle flag says. */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     fun keepListOrder(player: ExoPlayer) = player.setShuffleOrder(ShuffleOrder.UnshuffledShuffleOrder(player.mediaItemCount))
 
     /** A new list was just put on. arranged: it is already in the order to play, as one restored is. */
@@ -40,19 +41,42 @@ internal object TvOrder {
     /** Next by hand: at the end of a shuffled round, shuffle again with this song first and go on to the second. */
     fun next(player: Player) {
         val count = player.mediaItemCount
+        if (count <= 1) return
         if (player.shuffleModeEnabled && count > 2 && player.currentMediaItemIndex == count - 1) {
             arrange(player, true)
             player.seekToDefaultPosition(1)
-        } else player.seekToNextMediaItem()
+        } else if (player.hasNextMediaItem()) {
+            player.seekToNextMediaItem()
+        } else {
+            val nextIdx = (player.currentMediaItemIndex + 1).mod(count)
+            player.seekToDefaultPosition(nextIdx)
+        }
+    }
+
+    /** Previous by hand: restart current song if played > 3s or single-item; otherwise step to previous item. */
+    fun previous(player: Player) {
+        val count = player.mediaItemCount
+        if (count <= 0) return
+        if (count == 1 || player.currentPosition > 3_000L) {
+            player.seekTo(0L)
+            return
+        }
+        if (player.hasPreviousMediaItem()) {
+            player.seekToPreviousMediaItem()
+        } else {
+            val prevIdx = (player.currentMediaItemIndex - 1).mod(count)
+            player.seekToDefaultPosition(prevIdx)
+        }
     }
 
     /** A shuffled round ran out and play went on to the first song: shuffle again, the song just over first. */
-    fun roundOver(player: Player, last: Int) {
+    fun roundOver(player: Player, last: Int, first: Int = 0) {
         val count = player.mediaItemCount
-        if (!player.shuffleModeEnabled || count <= 2 || last != count - 1 || player.currentMediaItemIndex != 0) return
+        if (!player.shuffleModeEnabled || count <= 2 || last != count - 1 || player.currentMediaItemIndex != first) return
         val items = List(count, player::getMediaItemAt)
-        val rest = items.subList(1, last).shuffled()
-        reorder(player, listOf(items[last], items[0]) + rest, 1)
+        val rest = if (first == 0) items.subList(1, last).shuffled()
+            else items.take(last).filterIndexed { i, _ -> i != first }.shuffled()
+        reorder(player, listOf(items[last], items[first]) + rest, 1)
     }
 
     private fun arrange(player: Player, shuffle: Boolean) {

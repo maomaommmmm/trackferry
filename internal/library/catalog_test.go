@@ -10,6 +10,7 @@ import (
 )
 
 func TestCatalogIncludesAllCreditsAndAlbums(t *testing.T) {
+	t.Parallel()
 	rows := []store.TrackRow{
 		{ID: 1, Path: "duet", Title: "合唱", Artist: "陈奕迅 feat. 張學友", Album: "现场", AlbumID: "live", AddedMS: 6, Tagged: true},
 		{ID: 2, Path: "solo", Title: "独唱", Artist: "陳奕迅", Album: "现场", AlbumID: "live", AddedMS: 8, Tagged: true},
@@ -35,6 +36,7 @@ func TestCatalogIncludesAllCreditsAndAlbums(t *testing.T) {
 }
 
 func TestCatalogPagesHaveStableOrder(t *testing.T) {
+	t.Parallel()
 	const total = catalogPageSize + 3
 	var rows []store.TrackRow
 	for number := total; number > 0; number-- {
@@ -59,6 +61,7 @@ func TestCatalogPagesHaveStableOrder(t *testing.T) {
 }
 
 func TestCatalogTracksPagesAndSorts(t *testing.T) {
+	t.Parallel()
 	const total = listrules.LibraryPage*2 + 7
 	var rows []store.TrackRow
 	for number := 1; number <= total; number++ {
@@ -106,5 +109,37 @@ func BenchmarkCatalogTracksFirstPage(b *testing.B) {
 	for b.Loop() {
 		lib := &Library{idx: newIndex(rows)}
 		lib.CatalogTracks(1, 0, "name")
+	}
+}
+
+// Playing every song goes in the very order the pages show them.
+func TestCatalogRowsFollowThePages(t *testing.T) {
+	t.Parallel()
+	var rows []store.TrackRow
+	for i := range 503 {
+		rows = append(rows, store.TrackRow{ID: int64(i + 1), Path: fmt.Sprint(i), Title: fmt.Sprintf("歌%03d", (i*7)%101), AddedMS: int64((i * 13) % 50)})
+	}
+	lib := &Library{idx: newIndex(rows)}
+	for _, sort := range []string{"added", "name", ""} {
+		var pages, whole []int64
+		for page := 1; ; page++ {
+			p := lib.CatalogTracks(page, 60, sort)
+			for _, r := range p.Items {
+				pages = append(pages, r.ID)
+			}
+			if page == p.Pages {
+				break
+			}
+		}
+		v := lib.Snapshot()
+		for r := range v.CatalogRows(sort) {
+			whole = append(whole, r.ID)
+		}
+		if !slices.Equal(pages, whole) || len(whole) != v.Len() || v.Len() != len(rows) {
+			t.Fatalf("%q：整份和分页的顺序不同，%d 首对 %d 首", sort, len(whole), len(pages))
+		}
+	}
+	for range lib.Snapshot().CatalogRows("") {
+		break // stops when asked to
 	}
 }

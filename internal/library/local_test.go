@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"trackferry/internal/store"
@@ -64,6 +65,7 @@ func tagged(title, artist, album, by string, pic []byte) []byte {
 }
 
 func TestFolderAlbumsAndCovers(t *testing.T) {
+	t.Parallel()
 	big := picture(1400, 1400)
 	l, dir := newLib(t, map[string][]byte{
 		"A/叶惠美/01.mp3":    tagged("晴天", "周杰伦", "叶惠美", "周杰伦", big),
@@ -130,6 +132,7 @@ func TestFolderAlbumsAndCovers(t *testing.T) {
 
 // Rows indexed before albums and covers existed are read again once.
 func TestOldRowsAreReread(t *testing.T) {
+	t.Parallel()
 	l, _ := newLib(t, map[string][]byte{"B/1.mp3": tagged("歌", "人", "专辑", "", nil)})
 	ctx := context.Background()
 	if err := l.Scan(ctx); err != nil {
@@ -157,6 +160,7 @@ func TestOldRowsAreReread(t *testing.T) {
 }
 
 func TestEmbeddedLyrics(t *testing.T) {
+	t.Parallel()
 	song := tagged("歌", "人", "专辑", "", nil)
 	// Splice a USLT frame into the tag: encoding UTF-8, language, empty description.
 	body := append([]byte{3, 'c', 'h', 'i', 0}, []byte("[00:01.00]第一句\n[00:02.00]第二句")...)
@@ -176,6 +180,19 @@ func TestEmbeddedLyrics(t *testing.T) {
 	}
 	if got, _ := l.Lyrics("C/2.mp3"); got != "[00:01.00]旁边的" {
 		t.Fatalf("sidecar = %q", got)
+	}
+	for _, tc := range []struct{ file, sidecar, want string }{
+		{"a.Lrc", "旁边的", "[00:01.00]第一句\n[00:02.00]第二句"},
+		{"b.LRC", "[0:1,5]旁边的", "[0:1,5]旁边的"},
+	} {
+		name := tc.file[:1] + ".mp3"
+		lib, _ := newLib(t, map[string][]byte{name: tag, tc.file: []byte(tc.sidecar)})
+		if got, err := lib.Lyrics(name); err != nil || got != tc.want {
+			t.Errorf("%s: %q %v", tc.file, got, err)
+		}
+	}
+	if !slices.Equal(sidecarLyricsExts, []string{".lrc", ".LRC", ".Lrc"}) {
+		t.Fatalf("sidecar 扩展名应只有 .lrc/.LRC/.Lrc，实际 %v", sidecarLyricsExts)
 	}
 	if got, _ := l.Lyrics("../x.mp3"); got != "" {
 		t.Fatalf("outside = %q", got)

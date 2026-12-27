@@ -57,6 +57,8 @@ type Dispatcher struct {
 	FavoriteReport func(context.Context, lists.Song, bool, []string) ([]lists.WriteTarget, error)
 	// Next is the route of a later song of a list; optional.
 	Next func(track int64, list string) (*routing.Route, bool)
+	// WarmCue checks the index without probing normal songs when MP3 is off.
+	WarmCue func(track int64)
 	// Put adds a song to a playlist named aloud, or takes it out; optional.
 	Put       func(ctx context.Context, s lists.Song, name string, on bool) (list string, changed bool, err error)
 	PutReport func(context.Context, lists.Song, string, bool) (string, []lists.WriteTarget, error)
@@ -341,6 +343,10 @@ func (d *Dispatcher) begin(ctx context.Context, dev string) (context.Context, fu
 
 // TrackOf prepares a route's audio. ok is false when Xiao AI keeps the request.
 func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Track, bool, error) {
+	return d.trackOf(context.Background(), dev, rt, tr)
+}
+
+func (d *Dispatcher) trackOf(ctx context.Context, dev string, rt *routing.Route, tr *live.Trace) (Track, bool, error) {
 	var h *stream.Handle
 	var err error
 	var length time.Duration
@@ -351,9 +357,10 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 		length = time.Duration(rt.DurationMS) * time.Millisecond
 	}
 	converted := false
+	keepOnline := false
 	switch {
 	case rt.Match() != nil:
-		if d.MP3 != nil && d.MP3(dev) {
+		if (rt.Match().Cue == nil || rt.Match().Cue.Local != nil) && d.MP3 != nil && d.MP3(dev) {
 			ctx, cancel := context.WithTimeout(context.Background(), mp3Wait)
 			start := time.Now()
 			h, err = d.Streams.SongMP3(ctx, rt.Path, rt.Label(), length)
@@ -375,7 +382,13 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 			}
 		}
 		if h == nil || err != nil {
-			h, err = d.Streams.Song(rt.Path, rt.Label(), length)
+			if sc, ok := d.Streams.(interface {
+				SongContext(context.Context, string, string, time.Duration) (*stream.Handle, error)
+			}); ok {
+				h, err = sc.SongContext(ctx, rt.Path, rt.Label(), length)
+			} else {
+				h, err = d.Streams.Song(rt.Path, rt.Label(), length)
+			}
 		}
 		if h != nil && h.Lossless() && d.Store != nil {
 			if dv, e := d.Store.Device(context.Background(), dev); e == nil && xiaomi.NoFLAC(dv.Hardware) {
@@ -395,7 +408,7 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 		// A speaker takes lossless files as they are unless it is to get them as MP3, as with the library's.
 		p := online.Player{Lossless: d.MP3 == nil || !d.MP3(dev)}
 		if h, err = d.Streams.Proxy(d.Open(rt, p), rt.Label(), length, ctype); err == nil && d.Keep != nil {
-			defer func() { go d.keep(dev, h, rt) }() // after it is noted as sent, below
+			keepOnline = true
 		}
 	default:
 		return Track{}, false, nil
@@ -403,18 +416,26 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 	if err != nil {
 		return Track{}, false, err
 	}
-	d.mu.Lock()
-	if d.sent == nil {
-		d.sent = map[string]*stream.Handle{}
-	}
-	d.sent[dev] = h
-	d.mu.Unlock()
 	Follow(h, tr)
 	h.HoldReplays() // what follows is put on while the speaker waits, not after it began this one again
 	// No Duration: a song the user paused must not be cut off by the clock. Its end is the
 	// speaker asking for the first byte again.
 	track := Track{URL: h.URL, Label: h.Label, Fetched: h.Fetched(), Restarted: h.Restarted(), Release: h.Release,
-		Length: length, Lost: h.Lost, Resume: d.resumerFor(dev, h, tr), Seekable: h.Seekable(), MP3: converted}
+		Length: length, Lost: h.Lost, Resume: d.resumerFor(dev, h, tr), ResumeWait: h.ResumeWait(), Seekable: h.Seekable(), MP3: converted,
+		onStart: func(fetched <-chan struct{}) {
+			d.mu.Lock()
+			if d.sent == nil {
+				d.sent = map[string]*stream.Handle{}
+			}
+			d.sent[dev] = h
+			d.mu.Unlock()
+			if keepOnline {
+				if fetched == nil {
+					fetched = h.Fetched()
+				}
+				go d.keep(dev, h, fetched, rt)
+			}
+		}}
 	if d.Store != nil {
 		if srv, ok := d.Streams.(*stream.Server); ok {
 			if dv, e := d.Store.Device(context.Background(), dev); e == nil {
@@ -467,9 +488,6 @@ var mp3Wait = 90 * time.Second
 
 // warm converts the song after the current one of q while it plays.
 func (d *Dispatcher) warm(q *queue) {
-	if d.MP3 == nil || !d.MP3(q.dev) {
-		return
-	}
 	d.mu.Lock()
 	var id int64
 	if len(q.wishes) > 0 {
@@ -479,6 +497,12 @@ func (d *Dispatcher) warm(q *queue) {
 	}
 	d.mu.Unlock()
 	if id <= 0 || d.Next == nil {
+		return
+	}
+	if d.MP3 == nil || !d.MP3(q.dev) {
+		if d.WarmCue != nil {
+			d.WarmCue(id)
+		}
 		return
 	}
 	if rt, ok := d.song(q, id); ok && rt.Match() != nil {
@@ -495,9 +519,9 @@ var (
 // keep stores an online song once the speaker has been at it for a while: it fetched it, and
 // no other online song was sent to it within keepAfter. Whether the speaker still holds a
 // connection says nothing: many read a song in ranges, idle in between.
-func (d *Dispatcher) keep(dev string, h *stream.Handle, rt *routing.Route) {
+func (d *Dispatcher) keep(dev string, h *stream.Handle, fetched <-chan struct{}, rt *routing.Route) {
 	select {
-	case <-h.Fetched():
+	case <-fetched:
 	case <-time.After(keepFetch):
 		d.notKept(rt, "音箱一分钟都没来取这首")
 		return
@@ -602,6 +626,10 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 		d.Log.Info("点歌　处理", "记录", c.ID, "模式", mode, "阶段", s, "说明", why)
 	}
 	in := intent.Intent{Kind: c.IntentKind, Title: c.IntentTitle, Artist: c.IntentArtist, Control: c.IntentControl}
+	if in.Kind == intent.KindList && in.Control == intent.ListFolder {
+		// 命令表保留了原话，读回旧口令也能补上未单独保存的顺序要求。
+		in.InOrder = intent.Spoken(c.Query).InOrder
+	}
 	tr := d.Live.Begin(live.Flow{Kind: "command", DeviceID: c.DeviceID, Device: d.name(c.DeviceID), CommandID: c.ID, Said: c.Query,
 		UpstreamMS: c.UpstreamMS, SeenMS: c.SeenMS, Intent: in})
 	ctx = live.With(ctx, tr)
@@ -664,7 +692,7 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 		return
 	}
 	if q := d.queued(c.DeviceID); take && q != nil && (in.Control == "next" || in.Control == "previous") {
-		rt, req, ok := d.skip(q, c, hardware, tr)
+		rt, req, ok := d.skip(ctx, q, c, hardware, tr)
 		if !current() {
 			tr.Done("同一台音箱有了更新的口令")
 			stage(store.StageSkipped, "superseded while preparing")
@@ -701,7 +729,7 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 		}
 		if take {
 			d.Engine.Release(c.DeviceID)
-			d.Engine.Hear(c.DeviceID, Heard{Control: in.Control})
+			d.Engine.Hear(c.DeviceID, Heard{Control: in.Control, Stop: in.Control == "stop" && intent.Enough(c.Query)})
 		}
 		rt := &routing.Route{Decision: routing.Native, Layers: []routing.Layer{}, Preview: !take, Reason: "播放控制由小爱处理"}
 		rt.Because("听成", "%s", routing.Heard(c.Query, in))
@@ -769,7 +797,13 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 		stage(store.StageObserved, rt.Decision)
 		return
 	}
-	t, ok, err := d.TrackOf(c.DeviceID, rt, tr)
+	t, ok, err := d.trackOf(ctx, c.DeviceID, rt, tr)
+	// Checked again right before acting: preparing audio takes time too.
+	if !current() {
+		tr.Done("同一台音箱有了更新的口令")
+		stage(store.StageSkipped, "superseded while preparing")
+		return
+	}
 	if err != nil {
 		rt.Reason, rt.Decision = "准备音频失败："+err.Error(), routing.Native
 		d.Log.Warn("点歌　准备音频失败", "记录", c.ID, "原因", err)
@@ -809,12 +843,6 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 		stage(store.StageNative, rt.Reason)
 		return
 	}
-	// Checked again right before acting: preparing audio takes time too.
-	if !current() {
-		tr.Done("同一台音箱有了更新的口令")
-		stage(store.StageSkipped, "superseded while preparing")
-		return
-	}
 	var offset time.Duration
 	if rt.PositionMS > 0 && t.Seekable && t.Resume != nil {
 		if next, actual, seekErr := t.Resume(ctx, time.Duration(rt.PositionMS)*time.Millisecond); seekErr == nil {
@@ -826,7 +854,9 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 	}
 	// 和网页送歌一样记下是哪首：切换输出、电视跟随、接着放都要从这里读，语音点的歌缺了它就当成不是我们的。
 	req := Request{DeviceID: c.DeviceID, Hardware: hardware, Kind: "command", CommandID: c.ID, UpstreamMS: c.UpstreamMS, Track: t, StartAt: offset, Trace: tr, Answer: utf8.RuneCountInString(c.Answer), Song: songOf(rt, t), PlaybackEvent: d.playbackEvents(c.DeviceID, rt, rt.List)}
-	d.goesOn(&req, rt, false)
+	since := time.Now().UnixMilli()
+	d.goesOn(&req, rt, in, false)
+	d.heard(c.DeviceID, c.Query, since)
 	if _, err := d.Engine.Start(ctx, req); err != nil {
 		d.Drop(c.DeviceID)
 		d.Log.Warn("接管　没有开始", "原因", err)

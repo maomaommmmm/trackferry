@@ -16,6 +16,26 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
+ * 管理接口非 2xx 响应异常，保留 HTTP 状态码与服务端 `error` 字段，便于页面区分业务错误码（如 `tv_password_required`）。
+ */
+internal class AdminApiException(
+    val statusCode: Int,
+    val errorCode: String,
+    message: String,
+) : IllegalStateException(message)
+
+internal fun parseAdminApiException(statusCode: Int, bodyText: String): AdminApiException {
+    val errObj = runCatching { JSONObject(bodyText) }.getOrNull()
+    val errorCode = errObj?.optString("error").orEmpty().trim()
+    val msg = errObj?.optString("message").orEmpty().ifBlank { errorCode }
+    return AdminApiException(
+        statusCode = statusCode,
+        errorCode = errorCode,
+        message = msg.ifBlank { "请求失败（HTTP $statusCode）" },
+    )
+}
+
+/**
  * 统一管理页 HTTP 客户端：
  * - 优先使用 `RouteSelector` 选出的当前可用基地址（内外网自动切换，避免公网下死连内网）；
  * - 复用已授权的客户端设备 Bearer 令牌直连 NAS 管理接口；
@@ -160,6 +180,7 @@ internal object AdminApiHelper {
         path: String,
         body: JSONObject? = null,
         experience: Boolean = false,
+        session: com.trackferry.nativeapp.data.NetworkRepository.ListSession? = null,
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
         val cfg = app?.serverConfig?.value
             ?: return@withContext Result.failure(IllegalStateException("sandbox"))
@@ -168,6 +189,8 @@ internal object AdminApiHelper {
         if (base.isBlank()) return@withContext Result.failure(IllegalStateException("no_server"))
         val normalizedPath = if (path.startsWith("/")) path else "/$path"
         runCatching {
+            // 取到本次请求的地址和凭据后再核对，避免排队期间换了账号。
+            session?.checkCurrent()
             val builder = Request.Builder()
                 .url("$base$normalizedPath")
                 .header("X-Requested-With", "trackferry")
@@ -189,17 +212,30 @@ internal object AdminApiHelper {
             client(app).newCall(builder.build()).execute().use { resp ->
                 val text = resp.body?.string().orEmpty().trim()
                 if (!resp.isSuccessful) {
-                    val msg = runCatching {
-                        val errObj = JSONObject(text)
-                        errObj.optString("message").ifBlank { errObj.optString("error") }
-                    }.getOrDefault("")
-                    error(msg.ifBlank { "请求失败（HTTP ${resp.code}）" })
+                    throw parseAdminApiException(resp.code, text)
                 }
                 when {
                     text.isBlank() -> JSONObject()
                     text.startsWith("[") -> JSONObject().put("items", JSONArray(text))
                     else -> JSONObject(text)
                 }
+            }
+        }
+    }
+
+    /** 上传一张图片的原始内容；格式由服务端看内容判断。 */
+    suspend fun putPicture(app: TrackFerryApp?, path: String, picture: ByteArray): Result<Unit> = withContext(Dispatchers.IO) {
+        val cfg = app?.serverConfig?.value
+        val base = activeBaseUrl(app)
+        if (cfg == null || cfg.isSandboxMode || base.isBlank()) return@withContext Result.failure(IllegalStateException("no_server"))
+        runCatching {
+            val request = Request.Builder().url("$base$path")
+                .header("X-Requested-With", "trackferry")
+                .header("Authorization", "Bearer ${cfg.deviceToken}")
+                .put(picture.toRequestBody("application/octet-stream".toMediaType()))
+                .build()
+            client(app).newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) throw parseAdminApiException(resp.code, resp.body?.string().orEmpty().trim())
             }
         }
     }
@@ -218,8 +254,7 @@ internal object AdminApiHelper {
             client(app).newCall(request).execute().use { resp ->
                 val text = resp.body?.string().orEmpty().trim()
                 if (!resp.isSuccessful) {
-                    val msg = runCatching { JSONObject(text).let { o -> o.optString("message").ifBlank { o.optString("error") } } }.getOrDefault("")
-                    error(msg.ifBlank { "请求失败（HTTP ${resp.code}）" })
+                    throw parseAdminApiException(resp.code, text)
                 }
                 JSONObject(text)
             }
@@ -257,12 +292,7 @@ internal object AdminApiHelper {
             client(app).newCall(builder.build()).execute().use { resp ->
                 val bytes = resp.body?.bytes() ?: ByteArray(0)
                 if (!resp.isSuccessful) {
-                    val text = bytes.decodeToString().trim()
-                    val msg = runCatching {
-                        val errObj = JSONObject(text)
-                        errObj.optString("message").ifBlank { errObj.optString("error") }
-                    }.getOrDefault("")
-                    error(msg.ifBlank { "请求失败（HTTP ${resp.code}）" })
+                    throw parseAdminApiException(resp.code, bytes.decodeToString().trim())
                 }
                 bytes
             }

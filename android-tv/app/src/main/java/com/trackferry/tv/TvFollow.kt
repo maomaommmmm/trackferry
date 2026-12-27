@@ -1,5 +1,7 @@
 package com.trackferry.tv
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.withFrameNanos
@@ -83,20 +85,18 @@ private fun stateLabel(state: String) = when (state) {
     else -> "空闲"
 }
 
-internal val PanelRim = Brush.verticalGradient(listOf(Color(0x667CC1DC), Color(0x22B9D1E0), Color(0x44E8A994)))
-
 /**
  * 选一台设备来跟随：在放的排前面，每台写明它此刻在放什么。名单每 3 秒刷新一次，
  * 读不到时也一直重试，返回键取消。
  */
 @Composable
 internal fun TvFollowPicker(nas: NasConnection, onPick: (FollowTarget) -> Unit, onDismiss: () -> Unit) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) { CarScaled {
         var list by remember { mutableStateOf<List<FollowDevice>?>(null) }
         var error by remember { mutableStateOf("") }
         val first = remember { FocusRequester() }
         val close = remember { FocusRequester() }
-        LaunchedEffect(nas) {
+        if (stageVisible(LocalMvHost.current?.show != null)) LaunchedEffect(nas) {
             while (true) {
                 try {
                     list = withContext(Dispatchers.IO) { nas.follows() }
@@ -112,51 +112,50 @@ internal fun TvFollowPicker(nas: NasConnection, onPick: (FollowTarget) -> Unit, 
             withFrameNanos {}
             runCatching { if (filled) first.requestFocus() else if (loaded != null) close.requestFocus() }
         }
-        Box(Modifier.fillMaxSize().background(Color(0xB8060A0D)), contentAlignment = Alignment.Center) {
-            val shape = RoundedCornerShape(26.dp)
-            Column(Modifier.widthIn(max = 700.dp).fillMaxWidth(.64f).clip(shape)
-                .background(Brush.verticalGradient(listOf(Color(0xF71B2731), Color(0xF70E151A)))).border(1.dp, PanelRim, shape)
-                .padding(horizontal = 30.dp, vertical = 26.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(54.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Color(0x664996A1), Color(0x88E6AC98)))), contentAlignment = Alignment.Center) {
-                        StageIcon(TvGlyph.Speaker, Modifier.size(26.dp), Ink)
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("跟随播放", color = Ink, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
-                        Text("电视不出声，只跟着显示封面、进度和歌词", color = Muted, fontSize = 15.sp)
-                    }
+    GlassScrim(onDismiss) {
+        val shape = RoundedCornerShape(24.dp)
+        Column(Modifier.widthIn(max = 680.dp).fillMaxWidth(panelPart(.62f))
+            .glass(shape).carPanel()
+            .padding(horizontal = 28.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                StageIcon(TvGlyph.Speaker, Modifier.size(30.dp), Ink)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("跟随播放", color = Ink, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+                    Text("电视不出声，只跟着显示封面、进度和歌词", color = Muted, fontSize = 15.sp)
                 }
-                when {
-                    loaded == null -> Text(if (error.isBlank()) "正在找能跟随的设备…" else "$error，正在重试…", Modifier.padding(vertical = 22.dp),
-                        color = if (error.isBlank()) Muted else Accent, fontSize = 17.sp)
-                    loaded.isEmpty() -> Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("还没有可以跟随的设备", color = Ink, fontSize = 19.sp)
-                        Text("在网页「音箱」页加上小爱音箱，或让另一台电视连上，就会出现在这里", color = Muted, fontSize = 15.sp)
-                    }
-                    else -> {
-                        if (error.isNotBlank()) Text("$error，显示的是刚才的状态", color = Accent, fontSize = 14.sp)
-                        LazyColumn(Modifier.heightIn(max = 340.dp), contentPadding = PaddingValues(2.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            keyedItemsIndexed(loaded, key = { _, d -> d.kind + ":" + d.id }) { i, d ->
-                                FollowRow(d, if (i == 0) Modifier.focusRequester(first) else Modifier) { onPick(FollowTarget(d.id, d.name, d.kind)) }
-                            }
+            }
+            when {
+                loaded == null -> Text(if (error.isBlank()) "正在找能跟随的设备…" else "$error，正在重试…", Modifier.padding(vertical = 22.dp),
+                    color = if (error.isBlank()) Muted else Accent, fontSize = 17.sp)
+                loaded.isEmpty() -> Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("还没有可以跟随的设备", color = Ink, fontSize = 19.sp)
+                    Text("在网页「音箱」页加上小爱音箱，或让另一台电视连上，就会出现在这里", color = Muted, fontSize = 15.sp)
+                }
+                else -> {
+                    if (error.isNotBlank()) Text("$error，显示的是刚才的状态", color = Accent, fontSize = 14.sp)
+                    LazyColumn((if (LocalCarFrame.current == null) Modifier else Modifier.weight(1f, fill = false)).heightIn(max = 328.dp), contentPadding = PaddingValues(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                        keyedItemsIndexed(loaded, key = { _, d -> d.kind + ":" + d.id }) { i, d ->
+                            FollowRow(d, if (i == 0) Modifier.focusRequester(first) else Modifier) { onPick(FollowTarget(d.id, d.name, d.kind)) }
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("声音留在你选的设备上 · 按返回键取消", Modifier.weight(1f), color = Muted.copy(alpha = .72f), fontSize = 13.sp)
-                    if (loaded != null && loaded.isEmpty()) TvButton("知道了", Modifier.focusRequester(close), onClick = onDismiss)
-                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(handText("声音留在你选的设备上 · 按返回键取消", "声音留在你选的设备上"), Modifier.weight(1f), color = Muted.copy(alpha = .72f), fontSize = 13.sp)
+                if (LocalCarFrame.current != null && loaded?.isEmpty() != true) TvButton("取消", onClick = onDismiss)
+                if (loaded != null && loaded.isEmpty()) TvButton("知道了", Modifier.focusRequester(close), onClick = onDismiss)
             }
         }
-    }
+        }
+    } }
 }
 
 @Composable
 private fun FollowRow(d: FollowDevice, modifier: Modifier, onClick: () -> Unit) {
     val away = d.state == "offline"
-    StageTile(modifier.fillMaxWidth(), onClick = onClick) {
+    FerryTile(modifier.fillMaxWidth(), onClick = onClick) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(44.dp).clip(CircleShape).background(if (d.sounding) Accent.copy(alpha = .16f) else Glass), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
                 StageIcon(glyphOf(d.kind), Modifier.size(22.dp), if (d.sounding) Accent else Ink.copy(alpha = if (away) .38f else .82f))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -171,8 +170,7 @@ private fun FollowRow(d: FollowDevice, modifier: Modifier, onClick: () -> Unit) 
 @Composable
 private fun StatePill(state: String) {
     val lit = state == "playing"
-    val shape = RoundedCornerShape(20.dp)
-    Row(Modifier.clip(shape).background(if (lit) Accent.copy(alpha = .14f) else Glass).padding(horizontal = 10.dp, vertical = 5.dp),
+    Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(7.dp).clip(CircleShape).background(when (state) { "playing" -> Accent; "paused" -> Teal; else -> Muted.copy(alpha = .5f) }))
         Text(stateLabel(state), color = if (lit) Accent else Muted, fontSize = 12.sp)
@@ -212,13 +210,14 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
         runCatching {
             when {
                 panel != FollowPanel.Main -> exit.requestFocus()
-                from == FollowPanel.Lyrics -> runCatching { lyricsFocus.requestFocus() }.getOrElse { exit.requestFocus() }
-                from == FollowPanel.Comments -> runCatching { talkFocus.requestFocus() }.getOrElse { exit.requestFocus() }
+                from == FollowPanel.Lyrics -> focusFirst(lyricsFocus, exit)
+                from == FollowPanel.Comments -> focusFirst(talkFocus, exit)
                 else -> exit.requestFocus()
             }
         }
     }
-    LaunchedEffect(nas, target) {
+    val visible = stageVisible(LocalMvHost.current?.show != null)
+    if (visible) LaunchedEffect(nas, target) {
         var misses = 0
         while (true) {
             try {
@@ -236,7 +235,8 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
     val song = d?.song
     val songKey = song?.let { if (it.id > 0) "t${it.id}" else it.online.ifBlank { it.title + "\u0000" + it.artist } }.orEmpty()
     var anchorKey by remember(target) { mutableStateOf("") }
-    LaunchedEffect(d) {
+    RetryMotion(songKey.takeIf { it.isNotEmpty() })
+    if (visible) LaunchedEffect(d) {
         if (d == null) return@LaunchedEffect
         val at = SystemClock.elapsedRealtime()
         val told = d.position + if (d.playing) at - d.at else 0
@@ -247,17 +247,19 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
             else -> position.longValue + off / 2 // 小偏差每次收一半，几次就收拢，不跳行
         }
         anchorKey = songKey
-        position.longValue = start
+        // 回到前台时还在用上次的设备回报，第一帧也不能走过曲尾。
+        val end = d.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+        position.longValue = start.coerceAtMost(end)
         while (d.playing) {
             delay(33)
-            val moved = start + SystemClock.elapsedRealtime() - at
-            position.longValue = if (d.duration > 0) moved.coerceAtMost(d.duration) else moved
+            position.longValue = (start + SystemClock.elapsedRealtime() - at).coerceAtMost(end)
         }
     }
-    var lyrics by remember(songKey) { mutableStateOf<TrackLyrics?>(null) }
-    var reading by remember(songKey) { mutableStateOf(song != null) }
-    LaunchedEffect(nas, songKey) {
+    var lyrics by remember(nas, songKey) { mutableStateOf<TrackLyrics?>(null) }
+    var reading by remember(nas, songKey) { mutableStateOf(song != null) }
+    if (visible) LaunchedEffect(nas, songKey) {
         val s = song ?: return@LaunchedEffect
+        if (!lyrics?.lines.isNullOrEmpty()) return@LaunchedEffect
         reading = true
         // 音箱刚开始放时服务器可能还在找歌词：读到空的也隔几秒再问，别一次没有就一直空着
         for (attempt in 0 until 4) {
@@ -278,6 +280,16 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
         }
         reading = false
     }
+    // 和正常播放页一样写出这首从哪来：曲库歌要问服务器它存在哪
+    var tech by remember(nas, songKey) { mutableStateOf<TvTech?>(null) }
+    if (visible) LaunchedEffect(nas, songKey) {
+        val s = song ?: return@LaunchedEffect
+        if (tech != null) return@LaunchedEffect
+        val ref = if (s.id > 0) s.id.toString() else s.online.ifBlank { return@LaunchedEffect }
+        tech = nas.techCache.get(ref) ?: try {
+            withContext(Dispatchers.IO) { nas.sourceLabels(); nas.tech(ref) }.also { nas.techCache.put(ref, it) }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    }
     // 热评和正常播放页同一份：曲库的歌按歌名和歌手找，在线歌再带上它的 key
     val talkOnline = song?.online?.takeIf { song.id <= 0 && it.isNotBlank() }
     val talk = rememberComments(nas, song?.title.orEmpty(), song?.artist.orEmpty(), talkOnline)
@@ -289,30 +301,34 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val compact = maxHeight < 580.dp
         val short = maxHeight < 450.dp
-        val gutter = maxWidth * .075f
-        val coverSide = minOf(maxWidth * .33f, maxHeight * .50f)
+        val car = LocalCarFrame.current
+        val slim = car?.slim == true
+        val tall = car?.tall == true
+        val gutter = gutterOf(maxWidth, .075f, car)
+        val coverSide = if (tall) minOf(maxWidth * .62f, maxHeight * .34f) else minOf(maxWidth * .33f, maxHeight * .50f)
         AmbientStage(art, tone, d?.playing == true, focus = Offset(.25f, .46f))
         Column(Modifier.fillMaxSize().padding(horizontal = gutter, vertical = if (short) 10.dp else 17.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 GlyphButton(if (panel == FollowPanel.Main) "结束跟随" else "返回此刻", TvGlyph.Back, Modifier.focusRequester(exit),
                     onClick = if (panel == FollowPanel.Main) onExit else ::close)
                 Spacer(Modifier.width(4.dp))
-                FerryBrand()
+                if (!slim) FerryBrand()
                 Spacer(Modifier.width(14.dp))
                 FollowChip(target, when {
                     gone -> "已移除"
                     lost -> "重连中"
                     d == null -> "连接中"
                     else -> stateLabel(d.state)
-                }, d?.playing == true && !lost)
-                Spacer(Modifier.weight(1f))
-                Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                }, d?.playing == true && !lost, if (car != null && !slim) Modifier.weight(1f).padding(end = 7.dp) else Modifier)
+                if (car == null) Spacer(Modifier.weight(1f))
+                Row(if (slim) Modifier.weight(1f).horizontalScroll(rememberScrollState()) else Modifier,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp, if (slim) Alignment.End else Alignment.Start), verticalAlignment = Alignment.CenterVertically) {
                     if (panel == FollowPanel.Main) {
                         if (song != null && talk.items.isNotEmpty()) StageNav("热评", TvGlyph.Talk, Modifier.focusRequester(talkFocus)) { panel = FollowPanel.Comments }
                         if (song != null) StageNav("全屏歌词", TvGlyph.Lyrics, Modifier.focusRequester(lyricsFocus)) { panel = FollowPanel.Lyrics }
-                        TvButton("换一台", onClick = onSwitch)
+                        TvButton("换一台", look = ButtonLook.Nav, onClick = onSwitch)
                     }
-                    StageClock()
+                    if (!slim) StageClock()
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -333,36 +349,45 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
                     }
                     else -> {
                         val index by remember(lines, offset) { derivedStateOf { lineIndex(lines, position.longValue + offset) } }
-                        Row(Modifier.fillMaxSize().padding(top = if (short) 6.dp else 14.dp, bottom = if (short) 4.dp else 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(if (short) 30.dp else 60.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val cover: @Composable () -> Unit = {
                             val breath = rememberBreath(d.playing)
                             Box(contentAlignment = Alignment.Center) {
                                 GlowCover(seed, art, tone, Modifier.heightIn(max = coverSide).aspectRatio(1f, matchHeightConstraintsFirst = true).graphicsLayer {
                                     val b = breath.floatValue; scaleX = b; scaleY = b
                                 }, radius = 20, glow = if (short) 22.dp else 40.dp)
-                                if (!short) CommentBubbles(talk.items, Modifier.matchParentSize())
+                                if (visible && !short) CommentBubbles(talk.items, Modifier.matchParentSize(), d.playing)
                             }
-                            Column(Modifier.weight(1f).fillMaxHeight()) {
+                        }
+                        val words: @Composable (Modifier) -> Unit = { room ->
+                            Column(room) {
                                 FitText(song.title, Modifier.padding(top = if (short) 2.dp else 8.dp), color = Ink,
                                     fontSize = when { short -> 24.sp; compact -> 30.sp; else -> 44.sp }, lineHeight = when { short -> 29.sp; compact -> 36.sp; else -> 52.sp },
                                     fontWeight = FontWeight.SemiBold, letterSpacing = (-.5).sp)
                                 val credit = listOf(song.artist, song.album).filter { it.isNotBlank() }.joinToString("  ·  ")
-                                val source = song.source.takeIf { song.id <= 0 && it.isNotBlank() }
-                                if (credit.isNotBlank() || source != null) Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                val from = playedFrom(song.online.takeIf { song.id <= 0 }, song.source, song.origin, tech)
+                                if (credit.isNotBlank() || from != null) Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                     if (credit.isNotBlank()) FitText(credit, Modifier.weight(1f, fill = false), color = Ink.copy(alpha = .70f),
                                         fontSize = if (short) 14.sp else 18.sp)
-                                    source?.let { SourceTag(it, song.origin, size = if (short) 16.dp else 20.dp, text = if (short) 12.sp else 14.sp, color = Ink.copy(alpha = .72f)) }
+                                    from?.let { SourceTag(it.source, it.origin, size = if (short) 16.dp else 20.dp, text = if (short) 12.sp else 14.sp, color = Ink.copy(alpha = .72f), brand = it.brand, label = it.label) }
                                 }
                                 LyricFlow(lines, index, position, offset, reading, tone, Modifier.weight(1f).fillMaxWidth().padding(top = if (short) 6.dp else 14.dp),
-                                    size = when { short -> 22.sp; compact -> 27.sp; else -> 33.sp }, gap = if (short) 10.dp else 16.dp, lead = .42f)
+                                    size = when { short -> 22.sp; compact -> 27.sp; else -> 33.sp }, gap = if (short) 10.dp else 16.dp, lead = .42f, playing = d.playing)
                             }
+                        }
+                        val stage = Modifier.fillMaxSize().padding(top = if (short) 6.dp else 14.dp, bottom = if (short) 4.dp else 12.dp)
+                        if (tall) Column(stage, verticalArrangement = Arrangement.spacedBy(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            cover()
+                            words(Modifier.weight(1f).fillMaxWidth())
+                        } else Row(stage, horizontalArrangement = Arrangement.spacedBy(if (short) 30.dp else 60.dp), verticalAlignment = Alignment.CenterVertically) {
+                            cover()
+                            words(Modifier.weight(1f).fillMaxHeight())
                         }
                     }
                 }
             }
             // 进度和正常播放页同一条小鱼线，只看不能拖：声音不在这台电视上
             if (song != null && d != null && panel == FollowPanel.Main) {
-                FishTrack(position, d.duration, Modifier.fillMaxWidth(), fish = if (short) 20.dp else 26.dp)
+                FishTrack(position, d.duration, Modifier.fillMaxWidth(), playing = d.state == "playing", fish = if (short) 20.dp else 26.dp)
                 FollowTimes(position, d.duration, d.state == "paused")
             }
         }
@@ -370,21 +395,24 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
 }
 
 @Composable
-private fun FollowChip(target: FollowTarget, state: String, lit: Boolean) {
-    val shape = RoundedCornerShape(22.dp)
-    Row(Modifier.clip(shape).background(Glass).border(1.dp, PanelRim, shape).padding(horizontal = 14.dp, vertical = 7.dp),
+private fun FollowChip(target: FollowTarget, state: String, lit: Boolean, modifier: Modifier) {
+    Row(modifier,
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(if (lit) Accent else Muted.copy(alpha = .5f)))
         StageIcon(glyphOf(target.kind), Modifier.size(15.dp), Ink)
-        FitText("跟随 ${target.name}", color = Ink, fontSize = 14.sp, modifier = Modifier.widthIn(max = 220.dp))
-        Text("· $state · 电视静音", color = Muted, fontSize = 13.sp, maxLines = 1)
+        val car = LocalCarFrame.current
+        val slim = car?.slim == true
+        FitText("跟随 ${target.name}", color = Ink, fontSize = 14.sp, modifier = Modifier.widthIn(max = if (slim) 130.dp else 220.dp))
+        if (car == null) Text("· $state · 电视静音", color = Muted, fontSize = 13.sp, maxLines = 1)
+        else if (!slim) FitText("· $state · 电视静音", color = Muted, fontSize = 13.sp)
     }
 }
 
 @Composable
 private fun FollowTimes(position: LongState, duration: Long, paused: Boolean) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(clock(position.longValue), color = Muted, fontSize = 13.sp)
+        val seconds by remember(position) { derivedStateOf { position.longValue / 1000 } }
+        Text(clock(seconds * 1000), color = Muted, fontSize = 13.sp)
         Spacer(Modifier.weight(1f))
         if (paused) Text("已暂停", Modifier.padding(end = 10.dp), color = Teal, fontSize = 13.sp)
         if (duration > 0) Text(clock(duration), color = Muted, fontSize = 13.sp)
@@ -394,9 +422,7 @@ private fun FollowTimes(position: LongState, duration: Long, paused: Boolean) {
 @Composable
 private fun FollowNotice(kind: String, title: String, hint: String) {
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(84.dp).clip(CircleShape).background(Glass).border(1.dp, PanelRim, CircleShape), contentAlignment = Alignment.Center) {
-            StageIcon(glyphOf(kind), Modifier.size(38.dp), Ink.copy(alpha = .8f))
-        }
+        StageIcon(glyphOf(kind), Modifier.size(56.dp), Ink.copy(alpha = .8f))
         Text(title, color = Ink, fontSize = 26.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
         if (hint.isNotBlank()) Text(hint, color = Muted, fontSize = 16.sp, textAlign = TextAlign.Center)
     }

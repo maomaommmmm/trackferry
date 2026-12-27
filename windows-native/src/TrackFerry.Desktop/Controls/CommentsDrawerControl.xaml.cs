@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using TrackFerry.CoreBridge.Models;
+using TrackFerry.CoreBridge.State;
 using TrackFerry.Desktop.Services;
 
 namespace TrackFerry.Desktop.Controls;
@@ -24,11 +25,14 @@ public sealed partial class CommentsDrawerControl : UserControl
     private readonly List<CommentVm> _items = new();
     private TrackItem? _currentTrack;
     private bool _sortHot = true;
-    private bool _hasMore;
+    private readonly CommentPaging _paging = new();
     private int _totalCount;
     private string? _highlightCommentId;
 
     public bool IsOpen => Visibility == Visibility.Visible;
+
+    /// <summary>抽屉打开或收起时通知外面（例如 MV 页用来停/续弹幕和取消淡出）。</summary>
+    public event EventHandler<bool>? IsOpenChanged;
 
     public CommentsDrawerControl()
     {
@@ -36,6 +40,13 @@ public sealed partial class CommentsDrawerControl : UserControl
         var shadow = new ThemeShadow();
         DrawerCard.Shadow = shadow;
         DrawerCard.Translation = new Vector3(0, 0, 16);
+        SizeChanged += (_, _) => UpdateDrawerWidth();
+    }
+
+    private void UpdateDrawerWidth()
+    {
+        if (ActualWidth <= 0) return;
+        DrawerCard.Width = Math.Min(440, Math.Max(260, ActualWidth - 30));
     }
 
     public async Task OpenForTrackAsync(TrackItem track, string? highlightCommentId = null)
@@ -46,29 +57,61 @@ public sealed partial class CommentsDrawerControl : UserControl
 
         SongTitleText.Text = track.Title;
         SongArtistText.Text = track.ArtistName;
+        var wasOpen = IsOpen;
         Visibility = Visibility.Visible;
+        UpdateDrawerWidth();
         UpdateTabVisual();
-        await LoadCommentsPageAsync(reset: true);
+        if (!wasOpen) IsOpenChanged?.Invoke(this, true);
+        await LoadCommentsPageAsync(reset: true, locateId: highlightCommentId);
     }
 
-    private int _nextOffset;
-
-    private async Task LoadCommentsPageAsync(bool reset)
+    private async void OnMoreCommentsClick(object sender, RoutedEventArgs e)
     {
-        if (_currentTrack is null) return;
+        if (_paging.Loading || (!_paging.HasMore && _paging.Error is null)) return;
+        var first = _paging.Offset == 0;
+        await LoadCommentsPageAsync(first, first ? _highlightCommentId : null);
+    }
+
+    private void UpdateCommentFooter()
+    {
+        CommentErrorText.Text = _paging.Error ?? "";
+        CommentErrorText.Visibility = _paging.Error is null ? Visibility.Collapsed : Visibility.Visible;
+        CommentMoreBtn.Visibility = _paging.HasMore || _paging.Error is not null ? Visibility.Visible : Visibility.Collapsed;
+        CommentMoreBtn.IsEnabled = !_paging.Loading;
+        CommentMoreBtn.Content = _paging.Loading ? "正在加载…" : _paging.Error is null ? "加载更多评论" : "重试";
+    }
+
+    private async Task LoadCommentsPageAsync(bool reset, string? locateId = null)
+    {
+        if (!IsOpen || _currentTrack is not { } track) return;
         if (reset)
         {
+            _paging.Reset();
             _items.Clear();
-            _hasMore = false;
-            _nextOffset = 0;
             SourceSummaryText.Text = "网易云 · 正在加载…";
             CommentsListStack.Children.Clear();
+            CommentsScroller.ChangeView(null, 0, null, true);
         }
-
+        if (_paging.Begin() is not int version) return;
+        UpdateCommentFooter();
         var tab = _sortHot ? "hot" : "new";
-        var offset = reset ? 0 : (_nextOffset > 0 ? _nextOffset : _items.Count);
-        var page = await _services.ActiveRepository.GetCommentsAsync(
-            _currentTrack.Id, _currentTrack.Title, _currentTrack.ArtistName, tab, offset);
+        CommentPage page;
+        try
+        {
+            page = await _services.ActiveRepository.GetCommentsAsync(
+                track.Id, track.Title, track.ArtistName, tab, _paging.Offset);
+        }
+        catch (Exception ex)
+        {
+            page = new CommentPage(track.Id, 1, 20, 0, false, [], Failed: true) { FailureReason = ex.Message };
+        }
+        if (!_paging.Complete(version, page)) return;
+        UpdateCommentFooter();
+        if (page.Failed)
+        {
+            if (reset) SourceSummaryText.Text = "网易云 · 评论加载失败";
+            return;
+        }
 
         foreach (var c in page.Items)
         {
@@ -84,17 +127,30 @@ public sealed partial class CommentsDrawerControl : UserControl
         }
 
         _totalCount = page.TotalCount > 0 ? page.TotalCount : _items.Count;
-        _nextOffset = page.NextOffset ?? _items.Count;
-        _hasMore = page.HasMore;
         SourceSummaryText.Text = _totalCount > 0 ? $"网易云　共 {_totalCount:N0} 条" : "网易云";
 
         RenderList();
-        if (reset) CommentsScroller.ChangeView(null, 0, null, true);
+        if (!reset) return;
+        // 从气泡点进来的停在那一条（对齐 Comments.tsx 的 start），其余从第一条开始
+        var target = string.IsNullOrEmpty(locateId)
+            ? null
+            : CommentsListStack.Children.OfType<StackPanel>().FirstOrDefault(b => b.Tag as string == locateId);
+        if (target is null)
+        {
+            CommentsScroller.ChangeView(null, 0, null, true);
+            return;
+        }
+        CommentsScroller.UpdateLayout();
+        target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.5 });
     }
 
     public void Close()
     {
+        if (!IsOpen) return;
+        _paging.Reset();
+        _currentTrack = null;
         Visibility = Visibility.Collapsed;
+        IsOpenChanged?.Invoke(this, false);
     }
 
     public void RefreshTheme()
@@ -147,6 +203,7 @@ public sealed partial class CommentsDrawerControl : UserControl
 
         if (ordered.Count == 0)
         {
+            if (_paging.Loading || _paging.Error is not null) return;
             CommentsListStack.Children.Add(new TextBlock
             {
                 Text = "还没有评论",
@@ -163,6 +220,7 @@ public sealed partial class CommentsDrawerControl : UserControl
             var item = ordered[idx];
             var box = new StackPanel
             {
+                Tag = item.Id,
                 Spacing = 7,
                 Padding = new Thickness(2, 16, 2, 15)
             };
@@ -263,20 +321,7 @@ public sealed partial class CommentsDrawerControl : UserControl
             }
         }
 
-        if (_hasMore)
-        {
-            var moreBtn = new Button
-            {
-                Content = "加载更多评论",
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(18, 6, 18, 6),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 16, 0, 12)
-            };
-            moreBtn.Click += async (_, _) => await LoadCommentsPageAsync(reset: false);
-            CommentsListStack.Children.Add(moreBtn);
-        }
-        else
+        if (!_paging.HasMore)
         {
             CommentsListStack.Children.Add(new TextBlock
             {

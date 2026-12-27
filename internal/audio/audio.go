@@ -23,6 +23,7 @@ import (
 type Meta struct {
 	Title, Artist, Album string
 	AlbumArtist          string
+	TrackNo, DiscNo      int
 	Duration             time.Duration
 	SampleRate, Bits     int
 	Picture              bool // the file carries a cover of its own
@@ -33,6 +34,14 @@ type Meta struct {
 const maxTag = 8 << 20
 
 var errFormat = errors.New("unrecognised file contents")
+
+// readOrFormat 保留底层读错（如 EIO、ESTALE），文件截断或格式不符仍归为 errFormat。
+func readOrFormat(err error) error {
+	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return errFormat
+	}
+	return err
+}
 
 // ReadMeta reads a file's tags and audio properties. ext is lower case with the dot.
 func ReadMeta(f io.ReadSeeker, ext string, size int64) (Meta, error) {
@@ -85,7 +94,7 @@ func readFLAC(f io.ReadSeeker) (Meta, error) {
 	var m Meta
 	var head [10]byte
 	if _, err := io.ReadFull(f, head[:]); err != nil {
-		return m, errFormat
+		return m, readOrFormat(err)
 	}
 	start := int64(0)
 	if string(head[:3]) == "ID3" { // some taggers prepend ID3 to FLAC
@@ -96,19 +105,19 @@ func readFLAC(f io.ReadSeeker) (Meta, error) {
 	}
 	var magic [4]byte
 	if _, err := io.ReadFull(f, magic[:]); err != nil || string(magic[:]) != "fLaC" {
-		return m, errFormat
+		return m, readOrFormat(err)
 	}
 	for range 64 {
 		var h [4]byte
 		if _, err := io.ReadFull(f, h[:]); err != nil {
-			return m, errFormat
+			return m, readOrFormat(err)
 		}
 		n := int64(h[1])<<16 | int64(h[2])<<8 | int64(h[3])
 		switch h[0] & 0x7f {
 		case 0:
 			b := make([]byte, n)
 			if _, err := io.ReadFull(f, b); err != nil || n < 18 {
-				return m, errFormat
+				return m, readOrFormat(err)
 			}
 			v := binary.BigEndian.Uint64(b[10:18])
 			m.SampleRate = int(v >> 44)
@@ -122,7 +131,7 @@ func readFLAC(f io.ReadSeeker) (Meta, error) {
 			}
 			b := make([]byte, n)
 			if _, err := io.ReadFull(f, b); err != nil {
-				return m, errFormat
+				return m, readOrFormat(err)
 			}
 			vorbis(b, &m)
 		case 6:
@@ -182,6 +191,14 @@ func vorbis(b []byte, m *Meta) {
 		case "ALBUMARTIST", "ALBUM ARTIST":
 			if m.AlbumArtist == "" {
 				m.AlbumArtist = v
+			}
+		case "TRACKNUMBER":
+			if m.TrackNo == 0 {
+				m.TrackNo = parseSlashInt(v)
+			}
+		case "DISCNUMBER":
+			if m.DiscNo == 0 {
+				m.DiscNo = parseSlashInt(v)
 			}
 		}
 	}
@@ -246,6 +263,14 @@ func id3v2(ver, flags byte, b []byte, m *Meta) {
 			m.Album = id3text(body)
 		case "TPE2", "TP2":
 			m.AlbumArtist = id3text(body)
+		case "TRCK", "TRK":
+			if m.TrackNo == 0 {
+				m.TrackNo = parseSlashInt(id3text(body))
+			}
+		case "TPOS", "TPA":
+			if m.DiscNo == 0 {
+				m.DiscNo = parseSlashInt(id3text(body))
+			}
 		case "APIC", "PIC":
 			m.Picture = true
 		}
@@ -298,8 +323,13 @@ func id3text(b []byte) string {
 	if len(b) < 2 {
 		return ""
 	}
-	enc, b := b[0], b[1:]
-	var s string
+	s := strings.Trim(decodeID3Text(b[0], b[1:]), "\x00\ufeff ")
+	// Several values are separated by NUL.
+	return strings.ReplaceAll(s, "\x00", "/")
+}
+
+// SYLT 的空格和换行属于歌词，解码时保留，普通标签由 id3text 清理。
+func decodeID3Text(enc byte, b []byte) string {
 	switch enc {
 	case 1, 2:
 		be := enc == 2
@@ -318,13 +348,10 @@ func id3text(b []byte) string {
 				u[i] = binary.LittleEndian.Uint16(b[2*i:])
 			}
 		}
-		s = string(utf16.Decode(u))
+		return string(utf16.Decode(u))
 	default: // 0 says latin1, 3 says UTF-8; neither is reliable in Chinese files
-		s = legacyText(b)
+		return legacyText(b)
 	}
-	s = strings.Trim(s, "\x00\ufeff ")
-	// Several values are separated by NUL.
-	return strings.ReplaceAll(s, "\x00", "/")
 }
 
 // legacyText decodes text of unknown 8-bit encoding: UTF-8, then GBK, then latin1.
@@ -510,6 +537,19 @@ func mp4Walk(f io.ReadSeeker, off, n int64, m *Meta, depth int) error {
 			}
 		case "covr":
 			m.Picture = true
+		case "trkn", "disk":
+			b, err := readAt(f, off, n, 256)
+			if err != nil || len(b) < 20 || string(b[4:8]) != "data" {
+				return nil
+			}
+			v := int(binary.BigEndian.Uint16(b[18:20]))
+			if v > 0 {
+				if kind == "trkn" {
+					m.TrackNo = v
+				} else {
+					m.DiscNo = v
+				}
+			}
 		case "\xa9nam", "\xa9ART", "\xa9alb", "aART":
 			b, err := readAt(f, off, n, 64<<10)
 			if err != nil || len(b) < 16 || string(b[4:8]) != "data" {
@@ -549,16 +589,22 @@ func readWAV(f io.ReadSeeker, size int64) (Meta, error) {
 	var m Meta
 	var h [12]byte
 	if _, err := io.ReadFull(f, h[:]); err != nil || string(h[:4]) != "RIFF" || string(h[8:]) != "WAVE" {
-		return m, errFormat
+		return m, readOrFormat(err)
 	}
 	off := int64(12)
 	var perSec uint32
 	for range 100 {
 		var c [8]byte
 		if _, err := f.Seek(off, io.SeekStart); err != nil {
+			if !errors.Is(err, io.EOF) {
+				return m, err
+			}
 			break
 		}
 		if _, err := io.ReadFull(f, c[:]); err != nil {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+				return m, err
+			}
 			break
 		}
 		n := int64(binary.LittleEndian.Uint32(c[4:]))
@@ -566,7 +612,7 @@ func readWAV(f io.ReadSeeker, size int64) (Meta, error) {
 		case "fmt ":
 			b, err := readAt(f, off+8, n, 4096)
 			if err != nil || len(b) < 16 {
-				return m, errFormat
+				return m, readOrFormat(err)
 			}
 			m.SampleRate = int(binary.LittleEndian.Uint32(b[4:]))
 			perSec = binary.LittleEndian.Uint32(b[8:])
@@ -590,15 +636,8 @@ var trackNo = regexp.MustCompile(`^(?:CD\s*\d+\s*)?\d{1,3}(?:\s*[-._、]\s*|\s+)
 // artist may be empty.
 func FromName(rel string) (title, artist string) {
 	base := path.Base(rel)
-	base = strings.TrimSuffix(base, path.Ext(base))
-	if loc := trackNo.FindStringIndex(base); loc != nil && loc[1] < len(base) {
-		// "1874.mp3" or "7 Years.mp3" are titles, not numbers: only strip when a
-		// separator other than a space follows, or the number has a leading zero.
-		num := base[:loc[1]]
-		if strings.ContainsAny(num, "-._、") || strings.HasPrefix(num, "0") {
-			base = strings.TrimSpace(base[loc[1]:])
-		}
-	}
+	base = StripMediaExt(base)
+	base = StripTrackNo(base)
 	for _, sep := range []string{" - ", " – ", " — ", "－", "-", "_"} {
 		if a, b, ok := strings.Cut(base, sep); ok {
 			a, b = strings.TrimSpace(a), strings.TrimSpace(b)
@@ -626,7 +665,7 @@ func Duration(b []byte, size int64) time.Duration {
 // flacDuration reads STREAMINFO, which every FLAC file starts with: 8 bytes of sizes, then 64
 // bits holding a 20-bit sample rate, 3-bit channels, 5-bit depth and 36-bit sample count.
 func flacDuration(b []byte) time.Duration {
-	const off = 4 // STREAMINFO is the first block of every FLAC file
+	const off = 4                            // STREAMINFO is the first block of every FLAC file
 	if off+19 > len(b) || b[off]&0x7f != 0 { // 0: STREAMINFO
 		return 0
 	}
@@ -642,4 +681,29 @@ func flacDuration(b []byte) time.Duration {
 		return 0
 	}
 	return time.Duration(n) * time.Second / time.Duration(rate)
+}
+
+// StripTrackNo drops the track number a file name starts with ("01. 歌名" → "歌名").
+func StripTrackNo(base string) string {
+	if loc := trackNo.FindStringIndex(base); loc != nil && loc[1] < len(base) {
+		// "1874.mp3" or "7 Years.mp3" are titles, not numbers: only strip when a
+		// separator other than a space follows, or the number has a leading zero.
+		num := base[:loc[1]]
+		if strings.ContainsAny(num, "-._、") || strings.HasPrefix(num, "0") {
+			return strings.TrimSpace(base[loc[1]:])
+		}
+	}
+	return base
+}
+
+func parseSlashInt(s string) int {
+	s = strings.TrimSpace(s)
+	if head, _, ok := strings.Cut(s, "/"); ok {
+		s = strings.TrimSpace(head)
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }

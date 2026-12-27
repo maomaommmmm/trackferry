@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"trackferry/internal/feiniu"
+	"trackferry/internal/fill"
 	"trackferry/internal/home"
 	"trackferry/internal/library"
 	"trackferry/internal/lists"
@@ -80,7 +82,50 @@ func speakerOf(t *testing.T, h http.Handler, key, id string) home.Speaker {
 	return home.Speaker{}
 }
 
+func TestHomeAssistantLyrics(t *testing.T) {
+	t.Parallel()
+	s, _, _, admin, key := haServer(t)
+	s.Feiniu = &feiniu.Manager{} // 注册 HA 歌词路由，测试只读本地曲库。
+	h := s.Handler()
+	s.Fill = fill.New(s.Library, s.Store, nil, s.Log)
+	if err := s.Store.LyricsTried(t.Context(), 1, "[0:1,00]在线补齐", "netease"); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/library/tracks/1/lyrics"
+	if code, v := ask(t, h, "PUT", path, admin, []byte(`{"offset_ms":500}`)); code != http.StatusOK {
+		t.Fatal(code, v)
+	}
+	check := func(want string) {
+		t.Helper()
+		code, v := ask(t, h, "GET", "/api/ha/lyrics/1", key, nil)
+		lines, _ := v["lines"].([]any)
+		if code != http.StatusOK || v["track_id"] != float64(1) || v["offset_ms"] != float64(500) || v["synced"] != true || len(lines) != 1 {
+			t.Errorf("%s: %d %v", want, code, v)
+			return
+		}
+		if line := lines[0].(map[string]any); line["text"] != want || line["t"] != float64(1000) {
+			t.Errorf("want %s at 1000 ms, got %v", want, line)
+		}
+	}
+	check("在线补齐")
+	track, _ := s.Library.Track(1)
+	lrc := strings.TrimSuffix(s.Library.File(track.Path), ".wav") + ".lrc"
+	if err := os.WriteFile(lrc, []byte("[1000,500]内置歌词(1000,500)"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check("内置歌词")
+	choice := []byte(`{"mode":"online","source":"netease","lyrics":"[0:1,25]手选歌词\n[offset:+250]"}`)
+	if code, v := ask(t, h, "PUT", path+"/choice", admin, choice); code != http.StatusOK || v["lyrics"] != "[00:01.000]手选歌词" || v["offset_ms"] != float64(500) {
+		t.Fatal(code, v)
+	}
+	check("手选歌词")
+	if kept, ok := s.loadLyricChoice(t.Context(), 1); !ok || kept.Lyrics != "[0:1,25]手选歌词\n[offset:+250]" {
+		t.Errorf("读歌词不应改写手选原文 %q", kept.Lyrics)
+	}
+}
+
 func TestHomeAssistantBrowsesAndPlays(t *testing.T) {
+	t.Parallel()
 	s, _, h, _, key := haServer(t)
 	open := func(id string) map[string]string {
 		t.Helper()
@@ -158,6 +203,7 @@ func TestHomeAssistantBrowsesAndPlays(t *testing.T) {
 }
 
 func TestHomeAssistantRefs(t *testing.T) {
+	t.Parallel()
 	for _, x := range []haRef{{kind: "favorites"}, {kind: "artist", value: "甲?乙:丙&丁/ +"}, {kind: "online", value: "netease:1", title: "a&b=c", artist: "歌手"}, {kind: "playlist", value: "l:1", ref: "netease:9?x"}, {kind: "album", value: "fn:a", track: 12}} {
 		if got, ok := parseHARef(x.String()); !ok || got != x {
 			t.Errorf("%s: %+v", x, got)
@@ -171,6 +217,7 @@ func TestHomeAssistantRefs(t *testing.T) {
 }
 
 func TestHomeAssistantTokenOpensOnlyItsEndpoint(t *testing.T) {
+	t.Parallel()
 	s, _, h, admin, key := haServer(t)
 	for _, c := range [][2]string{{"GET", "/api/push/speakers"}, {"POST", "/api/push"}, {"GET", "/api/status"}, {"GET", "/api/library/search?q=a"}, {"POST", "/api/devices/d1/play"}, {"POST", "/api/announce"}, {"PUT", "/api/home"}} {
 		if rec := call(h, c[0], c[1], key, "{}"); rec.Code != http.StatusUnauthorized && rec.Code != http.StatusNotFound {
@@ -196,6 +243,7 @@ func TestHomeAssistantTokenOpensOnlyItsEndpoint(t *testing.T) {
 }
 
 func TestHomeAssistantAnnounces(t *testing.T) {
+	t.Parallel()
 	_, sp, h, _, key := haServer(t)
 	clip := speech(400*time.Millisecond, 0.3)
 	code, v := ask(t, h, "POST", "/api/ha/announce?device=d1&device=d2&volume=44", key, clip)
@@ -228,6 +276,7 @@ func TestHomeAssistantAnnounces(t *testing.T) {
 
 // What stands on the machine that asks may be fetched from, nothing else at home.
 func TestHomeAssistantPlaysAnAddress(t *testing.T) {
+	t.Parallel()
 	s, sp, h, _, key := haServer(t)
 	ip := lan(t)
 	l, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
@@ -303,6 +352,7 @@ func TestHomeAssistantPlaysAnAddress(t *testing.T) {
 }
 
 func TestSameMachine(t *testing.T) {
+	t.Parallel()
 	nets := func(list ...string) (out []net.Addr) {
 		for _, x := range list {
 			i, n, err := net.ParseCIDR(x)

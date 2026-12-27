@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"crypto/pbkdf2"
 	"crypto/sha256"
 	"encoding/json"
 	"io"
@@ -17,7 +18,6 @@ import (
 	"time"
 
 	"trackferry/internal/alarm"
-	"trackferry/internal/auth"
 	"trackferry/internal/library"
 	"trackferry/internal/lists"
 	"trackferry/internal/routing"
@@ -25,20 +25,22 @@ import (
 	"trackferry/internal/tv"
 )
 
-func setupAdminUser(t *testing.T, s *Server, password string) {
+func setupAdminUser(t testing.TB, s *Server, password string) {
 	t.Helper()
-	hash, salt, err := auth.Hash(password)
+	// 测试不关心口令的迭代强度（由 internal/auth 的测试守着），低迭代让登录和权限用例快很多。
+	salt := []byte("trackferry-test!")
+	hash, err := pbkdf2.Key(sha256.New, password, salt, 1000, 32)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Store.SetAdminCredential(t.Context(), store.AdminCredential{
-		Hash: hash, Salt: salt, Iterations: auth.Iterations,
+		Hash: hash, Salt: salt, Iterations: 1000,
 	}, false); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func doJSONReq(t *testing.T, h http.Handler, method, path string, body any, ck *http.Cookie, bearer string) (*httptest.ResponseRecorder, map[string]any) {
+func doJSONReq(t testing.TB, h http.Handler, method, path string, body any, ck *http.Cookie, bearer string) (*httptest.ResponseRecorder, map[string]any) {
 	t.Helper()
 	var buf bytes.Buffer
 	if body != nil {
@@ -65,7 +67,7 @@ func doJSONReq(t *testing.T, h http.Handler, method, path string, body any, ck *
 	return w, out
 }
 
-func loginCookie(t *testing.T, h http.Handler, username, password, ua string) *http.Cookie {
+func loginCookie(t testing.TB, h http.Handler, username, password, ua string) *http.Cookie {
 	t.Helper()
 	payload := map[string]any{"password": password}
 	if username != "" {
@@ -115,7 +117,9 @@ func fillRoutePattern(pattern string) (method, path string) {
 	return method, path
 }
 
+// New 会写包级 errLog，本文件的测试都在建好各自的服务后才并行。
 func TestRouteRoleTableAndEnforcement(t *testing.T) {
+	t.Parallel()
 	s, adminTok := newServer(t)
 	setupAdminUser(t, s, "AdminPass123!")
 	h := s.Handler()
@@ -199,7 +203,40 @@ func TestRouteRoleTableAndEnforcement(t *testing.T) {
 	}
 }
 
+func TestWebMemberLyricsOffset(t *testing.T) {
+	t.Parallel()
+	s, admin, _ := setupClientTestServer(t)
+	h := s.Handler()
+	const path = "/api/library/tracks/1/lyrics"
+	password := t.Name() + "1!"
+	w, user := doJSONReq(t, h, "POST", "/api/users", map[string]any{
+		"username": "listener", "password": password, "experience_policy": "switchable",
+	}, nil, admin)
+	if w.Code != http.StatusCreated {
+		t.Fatal(w.Code, w.Body)
+	}
+	cookie := loginCookie(t, h, "listener", password, "")
+	save := func(ck *http.Cookie, ms, want int) {
+		t.Helper()
+		w, _ := doJSONReq(t, h, "PUT", path, map[string]int{"offset_ms": ms}, ck, "")
+		if w.Code != want {
+			t.Errorf("save %d: got %d, want %d: %s", ms, w.Code, want, w.Body)
+		}
+	}
+	save(cookie, 350, http.StatusOK)
+	save(nil, 100, http.StatusUnauthorized)
+	id := strconv.FormatInt(int64(user["id"].(float64)), 10)
+	if w, _ := doJSONReq(t, h, "PATCH", "/api/users/"+id, map[string]bool{"disabled": true}, nil, admin); w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body)
+	}
+	save(cookie, -200, http.StatusUnauthorized)
+	if w, got := do(t, h, path, admin); w.Code != http.StatusOK || got["offset_ms"] != float64(350) {
+		t.Errorf("saved offset: %d %v", w.Code, got)
+	}
+}
+
 func TestUserLifecycleAndImmediateRevocation(t *testing.T) {
+	t.Parallel()
 	s, adminTok := newServer(t)
 	setupAdminUser(t, s, "AdminPass123!")
 	h := s.Handler()
@@ -356,6 +393,7 @@ func TestUserLifecycleAndImmediateRevocation(t *testing.T) {
 }
 
 func TestLoginRateLimitPerUsername(t *testing.T) {
+	t.Parallel()
 	s, adminTok := newServer(t)
 	setupAdminUser(t, s, "AdminPass123!")
 	h := s.Handler()
@@ -394,6 +432,7 @@ func TestLoginRateLimitPerUsername(t *testing.T) {
 }
 
 func TestClientV1MultiUserAuthAndPairing(t *testing.T) {
+	t.Parallel()
 	s, adminTok := newServer(t)
 	setupAdminUser(t, s, "AdminPass123!")
 	h := s.Handler()
@@ -529,6 +568,7 @@ func attachListsService(t *testing.T, s *Server) int64 {
 }
 
 func TestListManagersPermissions(t *testing.T) {
+	t.Parallel()
 	s, adminTok := newServer(t)
 	setupAdminUser(t, s, "AdminPass123!")
 	trackID := attachListsService(t, s)
@@ -586,7 +626,7 @@ func TestListManagersPermissions(t *testing.T) {
 		t.Fatalf("dad batch add: %v", wrote)
 	}
 
-	// 3. 爸爸（非管理者）删歌、改名、改随机排除、删封面、删整个歌单 → 全部 403 list_locked
+	// 3. 爸爸（非管理者）删歌、改名、改随机排除、改播放规则、删封面、删整个歌单 → 全部 403 list_locked
 	for _, tc := range []struct {
 		method string
 		path   string
@@ -595,6 +635,7 @@ func TestListManagersPermissions(t *testing.T) {
 		{http.MethodDelete, "/api/lists/" + listID + "/items", map[string]any{"title": "晴天"}},
 		{http.MethodPatch, "/api/lists/" + listID, map[string]any{"name": "改名"}},
 		{http.MethodPut, "/api/lists/" + listID + "/random-exclusion", map[string]any{"exclude": true}},
+		{http.MethodPut, "/api/lists/" + listID + "/listening", map[string]any{"ordered": true}},
 		{http.MethodDelete, "/api/lists/" + listID + "/cover", nil},
 		{http.MethodDelete, "/api/lists/" + listID, nil},
 	} {
@@ -647,6 +688,7 @@ func TestListManagersPermissions(t *testing.T) {
 }
 
 func TestAlarmGrantsPermissions(t *testing.T) {
+	t.Parallel()
 	s, adminTok := newServer(t)
 	setupAdminUser(t, s, "AdminPass123!")
 	if _, err := s.Store.SyncDevices(t.Context(), []store.DiscoveredDevice{
@@ -777,6 +819,7 @@ func TestAlarmGrantsPermissions(t *testing.T) {
 
 // 管理员能改自己和成员的用户名；有了成员以后，登录不能再省略用户名。
 func TestUsernameRenameAndRequiredWithMembers(t *testing.T) {
+	t.Parallel()
 	s, adminTok := newServer(t)
 	setupAdminUser(t, s, "AdminPass123!")
 	h := s.Handler()
@@ -833,6 +876,7 @@ func TestUsernameRenameAndRequiredWithMembers(t *testing.T) {
 
 // admin 这个用户名只留给管理员，reset-admin 重建时才不会撞名。
 func TestAdminUsernameReservedForAdmin(t *testing.T) {
+	t.Parallel()
 	s, adminTok := newServer(t)
 	setupAdminUser(t, s, "AdminPass123!")
 	h := s.Handler()

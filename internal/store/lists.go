@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -17,6 +18,9 @@ const (
 
 // MaxListItems bounds one list.
 const MaxListItems = 2000
+
+// MaxMirrorItems bounds a mirror: it is as long as the list it copies, and nobody adds to it here.
+const MaxMirrorItems = 10000
 
 // ListRow is a list kept here.
 type ListRow struct {
@@ -155,7 +159,7 @@ func (s *Store) CreateMirror(ctx context.Context, source, ext, tag, name, cover 
 }
 
 // SetMirror replaces what a mirror holds with what the list holds now, and notes the pull. Past
-// MaxListItems the rest is left out.
+// MaxMirrorItems the rest is left out.
 func (s *Store) SetMirror(ctx context.Context, id int64, name, cover string, items []ListItem) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -170,13 +174,19 @@ func (s *Store) SetMirror(ctx context.Context, id int64, name, cover string, ite
 	if _, err := tx.ExecContext(ctx, `DELETE FROM list_items WHERE list_id = ?`, id); err != nil {
 		return err
 	}
-	for i, it := range items[:min(len(items), MaxListItems)] {
+	for i, it := range items[:min(len(items), MaxMirrorItems)] {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO list_items(list_id, pos, ref, title, artist, album, duration_ms, song, added_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			id, i, it.Ref, it.Title, it.Artist, it.Album, it.DurationMS, it.Song, now); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+// TagMirror marks a mirror anew.
+func (s *Store) TagMirror(ctx context.Context, id int64, tag string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE lists SET tag = ? WHERE id = ? AND kind = ?`, tag, id, ListMirror)
+	return gone(res, err)
 }
 
 // MirrorFailed notes why a pull did not work; what the mirror holds stays.
@@ -203,7 +213,13 @@ func gone(res sql.Result, err error) error {
 
 // ListItems are the songs of a list in order.
 func (s *Store) ListItems(ctx context.Context, id int64) ([]ListItem, error) {
-	rows, err := s.rd.QueryContext(ctx, `SELECT pos, ref, title, artist, album, duration_ms, song, added_ms FROM list_items WHERE list_id = ? ORDER BY pos`, id)
+	return listItems(ctx, s.rd, id)
+}
+
+func listItems(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, id int64) ([]ListItem, error) {
+	rows, err := db.QueryContext(ctx, `SELECT pos, ref, title, artist, album, duration_ms, song, added_ms FROM list_items WHERE list_id = ? ORDER BY pos`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -232,6 +248,79 @@ func same(a, b ListItem) bool {
 // AddListItems puts songs at the end of a list. Songs it holds already are skipped; added is
 // how many went in. A list that would grow past MaxListItems takes what fits and says so.
 func (s *Store) AddListItems(ctx context.Context, id int64, items []ListItem) (added int, err error) {
+	added, _, err = s.AddListItemsCounted(ctx, id, items)
+	return added, err
+}
+
+// AddListItemsCounted counts duplicates in the same transaction, including those after the list filled up.
+func (s *Store) AddListItemsCounted(ctx context.Context, id int64, items []ListItem) (added, unchanged int, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer tx.Rollback()
+	var kind string
+	if err := tx.QueryRowContext(ctx, `SELECT kind FROM lists WHERE id = ?`, id).Scan(&kind); errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, ErrNoList
+	} else if err != nil {
+		return 0, 0, err
+	}
+	var have []ListItem
+	rows, err := tx.QueryContext(ctx, `SELECT ref, title, artist FROM list_items WHERE list_id = ?`, id)
+	if err != nil {
+		return 0, 0, err
+	}
+	for rows.Next() {
+		var it ListItem
+		if err := rows.Scan(&it.Ref, &it.Title, &it.Artist); err != nil {
+			rows.Close()
+			return 0, 0, err
+		}
+		have = append(have, it)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
+	next := len(have)
+	now := time.Now().UnixMilli()
+	full := false
+next:
+	for _, it := range items {
+		for _, h := range have {
+			if same(h, it) {
+				unchanged++
+				continue next
+			}
+		}
+		if next >= MaxListItems {
+			full = true
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO list_items(list_id, pos, ref, title, artist, album, duration_ms, song, added_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, next, it.Ref, it.Title, it.Artist, it.Album, it.DurationMS, it.Song, now); err != nil {
+			return 0, 0, err
+		}
+		have = append(have, it)
+		next++
+		added++
+	}
+	if added > 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE lists SET updated_ms = ? WHERE id = ?`, now, id); err != nil {
+			return 0, 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	if full {
+		return added, unchanged, ErrListFull
+	}
+	return added, unchanged, nil
+}
+
+// ReplaceListItems 在单个事务内清空歌单原有曲目并按顺序写入去重后的新曲目（超出上限则截断并返回 ErrListFull）。
+func (s *Store) ReplaceListItems(ctx context.Context, id int64, items []ListItem) (added int, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -243,25 +332,11 @@ func (s *Store) AddListItems(ctx context.Context, id int64, items []ListItem) (a
 	} else if err != nil {
 		return 0, err
 	}
-	var have []ListItem
-	rows, err := tx.QueryContext(ctx, `SELECT ref, title, artist FROM list_items WHERE list_id = ?`, id)
-	if err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM list_items WHERE list_id = ?`, id); err != nil {
 		return 0, err
 	}
-	for rows.Next() {
-		var it ListItem
-		if err := rows.Scan(&it.Ref, &it.Title, &it.Artist); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		have = append(have, it)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	next := len(have)
 	now := time.Now().UnixMilli()
+	var have []ListItem
 	full := false
 next:
 	for _, it := range items {
@@ -270,22 +345,23 @@ next:
 				continue next
 			}
 		}
-		if next >= MaxListItems {
+		if len(have) >= MaxListItems {
 			full = true
 			break
 		}
+		// 用户重排后，原来穿插的位置不再适用，仍保留所选单曲。
+		if strings.HasPrefix(it.Song, cueSlotsPrefix) {
+			it.Song = cuePlaceholder
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO list_items(list_id, pos, ref, title, artist, album, duration_ms, song, added_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			id, next, it.Ref, it.Title, it.Artist, it.Album, it.DurationMS, it.Song, now); err != nil {
+			id, len(have), it.Ref, it.Title, it.Artist, it.Album, it.DurationMS, it.Song, now); err != nil {
 			return 0, err
 		}
 		have = append(have, it)
-		next++
 		added++
 	}
-	if added > 0 {
-		if _, err := tx.ExecContext(ctx, `UPDATE lists SET updated_ms = ? WHERE id = ?`, now, id); err != nil {
-			return 0, err
-		}
+	if _, err := tx.ExecContext(ctx, `UPDATE lists SET updated_ms = ? WHERE id = ?`, now, id); err != nil {
+		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
@@ -303,17 +379,20 @@ func (s *Store) RemoveListItem(ctx context.Context, id int64, it ListItem) (bool
 		return false, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT pos, ref, title, artist FROM list_items WHERE list_id = ? ORDER BY pos`, id)
+	rows, err := tx.QueryContext(ctx, `SELECT pos, ref, title, artist, substr(song,1,?)=? FROM list_items WHERE list_id = ? ORDER BY pos`, len(cueSlotsPrefix), cueSlotsPrefix, id)
 	if err != nil {
 		return false, err
 	}
 	at := -1
+	hasSlots := false
 	for rows.Next() {
 		var h ListItem
-		if err := rows.Scan(&h.Pos, &h.Ref, &h.Title, &h.Artist); err != nil {
+		var slots bool
+		if err := rows.Scan(&h.Pos, &h.Ref, &h.Title, &h.Artist, &slots); err != nil {
 			rows.Close()
 			return false, err
 		}
+		hasSlots = hasSlots || slots
 		if at < 0 && same(h, it) {
 			at = h.Pos
 		}
@@ -321,6 +400,17 @@ func (s *Store) RemoveListItem(ctx context.Context, id int64, it ListItem) (bool
 	rows.Close()
 	if err := rows.Err(); err != nil || at < 0 {
 		return false, err
+	}
+	if hasSlots {
+		items, err := listItems(ctx, tx, id)
+		if err != nil {
+			return false, err
+		}
+		remaining := slices.DeleteFunc(expandCueSlots(items), func(h ListItem) bool { return same(h, it) })
+		if err := writeCueList(ctx, tx, id, remaining); err != nil {
+			return false, err
+		}
+		return true, tx.Commit()
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM list_items WHERE list_id = ? AND pos = ?`, id, at); err != nil {
 		return false, err
@@ -352,6 +442,7 @@ func (s *Store) FavoriteTracks(ctx context.Context) ([]TrackRow, error) {
 		if err := rows.Scan(&t.Path, &t.Title, &t.Artist, &t.Album, &t.DurationMS, &t.GUID); err != nil {
 			return nil, err
 		}
+		t.splitStreamGUID()
 		out = append(out, t)
 	}
 	return out, rows.Err()

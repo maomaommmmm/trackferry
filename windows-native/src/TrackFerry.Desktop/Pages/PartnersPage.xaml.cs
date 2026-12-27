@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
+using TrackFerry.CoreBridge.Models;
 using TrackFerry.Desktop.Services;
 using global::Windows.UI;
 
@@ -21,7 +22,10 @@ public sealed partial class PartnersPage : Page
         int Rank,
         int Boarded,
         string TierName,
-        Color BadgeColor);
+        Color BadgeColor)
+    {
+        public string Tags => PartnerRecord.IsFounder(Boarded) ? $"{TierName} · 元老" : TierName;
+    }
 
     private static readonly Color[] AvatarColors =
     {
@@ -45,7 +49,7 @@ public sealed partial class PartnersPage : Page
     public PartnersPage()
     {
         InitializeComponent();
-        BrandFishImage.Source = BrandAssets.Load("brand/fish-mark.png");
+        BrandFishImage.Source = BrandAssets.FishMark();
         VoyageRiver.SizeChanged += (_, _) => _layoutRiver?.Invoke();
         WxQrImage.Source = BrandAssets.Load("brand/qr-wx.png");
 
@@ -53,7 +57,9 @@ public sealed partial class PartnersPage : Page
         {
             _services.ThemeManager.ThemeChanged -= OnThemeChanged;
             _services.ThemeManager.ThemeChanged += OnThemeChanged;
-            await LoadPartnersFromServerAsync();
+            ShowWaiting(true);
+            try { await LoadPartnersFromServerAsync(); }
+            finally { ShowWaiting(false); }
             RenderAll();
         };
         Unloaded += (_, _) => _services.ThemeManager.ThemeChanged -= OnThemeChanged;
@@ -148,8 +154,62 @@ public sealed partial class PartnersPage : Page
         };
     }
 
+    private bool _waiting;
+    private readonly List<Microsoft.UI.Xaml.Media.Animation.Storyboard> _breaths = new();
+
+    /// <summary>名单要去网上读，可能等几秒：先摆好领奖台和名片的位置，轻轻呼吸着，读到就换上。</summary>
+    private void ShowWaiting(bool waiting)
+    {
+        _waiting = waiting;
+        WaitingRing.IsActive = waiting;
+        WaitingRow.Visibility = waiting ? Visibility.Visible : Visibility.Collapsed;
+        StatsRow.Visibility = waiting ? Visibility.Collapsed : Visibility.Visible;
+        foreach (var breath in _breaths) breath.Stop();
+        _breaths.Clear();
+        if (!waiting) return;
+        WallTotalHint.Text = "正在读取";
+        PodiumGrid.Children.Clear();
+        WallLeftCol.Children.Clear();
+        WallRightCol.Children.Clear();
+        for (var i = 0; i < 3; i++)
+        {
+            var place = Placeholder(168, i);
+            Grid.SetColumn(place, i);
+            PodiumGrid.Children.Add(place);
+        }
+        for (var i = 0; i < 8; i++) (i % 2 == 0 ? WallLeftCol : WallRightCol).Children.Add(Placeholder(76, i));
+    }
+
+    private Border Placeholder(double height, int order)
+    {
+        var p = _services.ThemeManager.CurrentPalette;
+        var block = new Border
+        {
+            Height = height,
+            CornerRadius = new CornerRadius(16),
+            Background = new SolidColorBrush(p.Elevated),
+            BorderBrush = new SolidColorBrush(p.Line),
+            BorderThickness = new Thickness(1)
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAccessibilityView(block, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        if (!new global::Windows.UI.ViewManagement.UISettings().AnimationsEnabled) return block;
+        var fade = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation
+        {
+            From = 1, To = .4, Duration = TimeSpan.FromMilliseconds(900), AutoReverse = true,
+            BeginTime = TimeSpan.FromMilliseconds(order * 90),
+            RepeatBehavior = Microsoft.UI.Xaml.Media.Animation.RepeatBehavior.Forever
+        };
+        Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(fade, block);
+        Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(fade, "Opacity");
+        var breath = new Microsoft.UI.Xaml.Media.Animation.Storyboard { Children = { fade } };
+        breath.Begin();
+        _breaths.Add(breath);
+        return block;
+    }
+
     private void RenderAll()
     {
+        if (_waiting) { ShowWaiting(true); return; }
         RenderVoyage();
         RenderPodium();
         RenderWall();
@@ -208,7 +268,7 @@ public sealed partial class PartnersPage : Page
             Canvas.SetLeft(done, inset); Canvas.SetTop(done, railY);
             canvas.Children.Add(done);
             // 小鱼游到已攒的位置
-            var fish = new Image { Source = BrandAssets.Load("brand/fish-mark.png"), Width = 34, Height = 34 };
+            var fish = new Image { Source = BrandAssets.FishMark(), Width = 34, Height = 34 };
             Canvas.SetLeft(fish, inset + span * frac - 17); Canvas.SetTop(fish, railY - 30);
             canvas.Children.Add(fish);
 
@@ -403,6 +463,7 @@ public sealed partial class PartnersPage : Page
 
     private void RenderWall()
     {
+        if (_waiting) return;
         var p = _services.ThemeManager.CurrentPalette;
         SortAmountBtn.Foreground = new SolidColorBrush(_sortByAmount ? p.Stone : p.Ink3);
         SortAmountBtn.FontWeight = _sortByAmount ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal;
@@ -456,7 +517,7 @@ public sealed partial class PartnersPage : Page
 
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 3 };
             info.Children.Add(new TextBlock { Text = m.Name, FontSize = 14.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(p.Ink) });
-            var meta = $"{m.TierName} · 元老 · No.{m.Boarded:000} · {m.FirstAt} 上船" + (m.Count > 1 ? $" · 共 {m.Count} 笔" : "");
+            var meta = $"{m.Tags} · No.{m.Boarded:000} · {m.FirstAt} 上船" + (m.Count > 1 ? $" · 共 {m.Count} 笔" : "");
             info.Children.Add(new TextBlock { Text = meta, FontSize = 11.5, Foreground = new SolidColorBrush(p.Ink3) });
             if (!string.IsNullOrWhiteSpace(m.Message))
             {
@@ -492,9 +553,7 @@ public sealed partial class PartnersPage : Page
         PassAvatarCircle.Background = new SolidColorBrush(m.BadgeColor);
         PassAvatarInitial.Text = m.Name[..1];
         PassNameText.Text = m.Name;
-        PassTagsText.Text = m.Rank <= 3
-            ? $"{m.TierName} · 元老 · 心意榜第 {m.Rank}"
-            : $"{m.TierName} · 元老";
+        PassTagsText.Text = m.Rank <= 3 ? $"{m.Tags} · 心意榜第 {m.Rank}" : m.Tags;
         PassQuoteText.Text = string.IsNullOrWhiteSpace(m.Message) ? string.Empty : $"「{m.Message}」";
         PassQuoteText.Visibility = string.IsNullOrWhiteSpace(m.Message) ? Visibility.Collapsed : Visibility.Visible;
         PassAmountText.Text = FormatFen(m.AmountFen);

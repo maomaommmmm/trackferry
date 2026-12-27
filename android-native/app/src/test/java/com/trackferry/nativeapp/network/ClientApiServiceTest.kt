@@ -1,12 +1,23 @@
 package com.trackferry.nativeapp.network
 
+import com.trackferry.nativeapp.model.titleWithAlso
 import com.trackferry.nativeapp.model.OutputKind
+import com.trackferry.nativeapp.ui.favoriteMeta
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ClientApiServiceTest {
+
+    @Test
+    fun speakerListTooLongIsNotTakenForOneSong() {
+        val whole = """{"run_id":41,"items":[{"id":7}],"tracks":[{"id":7,"title":"虚构歌曲"}],"index":0,"position_ms":5000}"""
+        assertEquals(1, ClientApiService.parseSpeakerHandoffSnapshotJson(whole).tracks.size)
+        val long = """{"run_id":41,"items":[],"tracks":[],"index":-1,"position_ms":5000,"whole":false,"current":{"id":7,"title":"虚构歌曲"}}"""
+        val refused = runCatching { ClientApiService.parseSpeakerHandoffSnapshotJson(long) }.exceptionOrNull()
+        assertTrue(refused?.message.orEmpty().contains("20,000"))
+    }
 
     @Test
     fun parsesAuthAndPairingResponses() {
@@ -122,6 +133,10 @@ class ClientApiServiceTest {
         assertEquals(OutputKind.Cast, outputs[3].kind)
         assertTrue(outputs[3].isOnline)
 
+        val chosen = ClientApiService.parseLyricsJson("""{"lyrics":"歌词","from":"netease","choice":"manual","origin":"online"}""")
+        assertEquals("netease", chosen.from)
+        assertEquals("manual", chosen.choice)
+        assertEquals("online", chosen.origin)
         val lyrics = ClientApiService.parseLyricsJson("""{"lrc":"[00:01.00]你好","translation":"[00:01.00]Hello","offset_ms":250}""")
         assertEquals("[00:01.00]你好", lyrics.lrc)
         assertEquals("[00:01.00]Hello", lyrics.translation)
@@ -204,7 +219,7 @@ class ClientApiServiceTest {
         val searchJson = """
             {
               "online": [
-                {"source":"migu","key":"migu:9981","title":"晴空","artist":"白昼","duration_ms":210000,"restricted":false},
+                {"source":"migu","key":"migu:9981","title":"Clear Sky","also":"晴空","artist":"白昼","duration_ms":210000,"restricted":false},
                 {"source":"subsonic-nas1","origin":"qq","key":"subsonic-nas1:abc","title":"星港","artist":"灯塔","duration_ms":198000}
               ]
             }
@@ -212,6 +227,8 @@ class ClientApiServiceTest {
         val found = ClientApiService.parseSearchJson(searchJson, baseUrl = "http://192.168.1.2:18561")
         assertEquals(2, found.size)
         assertEquals("migu:9981", found[0].id)
+        assertEquals("Clear Sky（晴空）", found[0].titleWithAlso)
+        assertEquals("星港", found[1].titleWithAlso)
         assertEquals("migu", found[0].sourceKey)
         assertEquals("咪咕", found[0].sourcePlatform)
         assertEquals("", found[0].qualityLabel)
@@ -469,5 +486,32 @@ class ClientApiServiceTest {
         assertEquals("QQ 音乐", tracks[0].sourcePlatform)
         assertEquals("FLAC 无损", tracks[0].note)
         assertTrue(tracks[0].streamUrl!!.contains("online%3Asubsonic-srv01%3Atx_991234"))
+    }
+
+    @Test
+    fun favoritesKeepWhereEachSongIsLikedAndWhyItCannotPlay() {
+        val page = ClientApiService.parseFavoritePage(
+            """{"total":3,"entries":[
+              {"ref":"lib:a1","state":"library","track":{"id":"a1","title":"海边","artist":"测试歌手"},"locations":[{"id":"local","name":"TrackFerry 本地"},{"id":"srv","name":"甲服务"}]},
+              {"ref":"online:1","state":"online","title":"远山","artist":"另一位","locations":[{"id":"local","name":"TrackFerry 本地"}]},
+              {"ref":"x","state":"missing","title":"旧歌","artist":"","why":"这首下架了","locations":[]}],
+              "sources":[{"id":"local","name":"TrackFerry 本地"},{"id":"srv","name":"甲服务"}],
+              "unavailable":[{"id":"off","name":"乙服务"}]}""",
+        )
+        assertEquals(listOf("local" to "TrackFerry 本地", "srv" to "甲服务"), page.sources)
+        assertEquals(listOf("乙服务"), page.unavailable)
+        assertTrue(page.mixed)
+        assertEquals(
+            listOf("测试歌手 · TrackFerry 本地、甲服务", "另一位 · TrackFerry 本地", "这首下架了，放的时候跳过"),
+            page.rows.map(::favoriteMeta),
+        )
+    }
+
+    @Test
+    fun oldServersWithoutFavoriteSourcesStillWork() {
+        val page = ClientApiService.parseFavoritePage("""{"tracks":[{"id":"a1","title":"海边","artist":"测试歌手"}],"total":1}""")
+        assertEquals(1, page.tracks.size)
+        assertTrue(page.sources.isEmpty())
+        assertFalse(page.mixed)
     }
 }

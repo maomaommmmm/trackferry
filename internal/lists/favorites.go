@@ -1,6 +1,7 @@
 package lists
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"trackferry/internal/feiniu"
 	"trackferry/internal/library"
 	"trackferry/internal/names"
 	"trackferry/internal/online"
@@ -127,6 +129,12 @@ func mergeFavoriteRows(sets []favoriteRows) []Entry {
 	seen := map[string]int{}
 	for _, set := range sets {
 		for _, e := range set.rows {
+			// 已进入收藏列表的曲目在展示时一律标记为已收藏，避免远端尚未扫盘同步时显示空心。
+			if e.Track != nil && !e.Track.Favorite {
+				track := *e.Track
+				track.Favorite = true
+				e.Track = &track
+			}
 			key := e.Ref
 			switch {
 			case e.Track != nil:
@@ -148,6 +156,20 @@ func mergeFavoriteRows(sets []favoriteRows) []Entry {
 	return out
 }
 
+func (s *Service) resolveLocalFavorite(it store.ListItem) Entry {
+	e := s.resolve(it)
+	if key, byKey := strings.CutPrefix(it.Ref, refOnline); byKey && e.Track != nil && !sameRecording(*e.Track, it) {
+		e.Track, e.State, e.Key = nil, StateMissing, key
+		e.Source, _, _ = strings.Cut(key, ":")
+		if s.Online != nil && s.Online.Enabled(e.Source) {
+			e.State = StateOnline
+		} else if s.Online != nil && len(s.Online.Order()) > 0 {
+			e.State, e.Key, e.ByName = StateOnline, online.NameKey(it.Title, it.Artist), true
+		}
+	}
+	return e
+}
+
 func (s *Service) localFavorites(ctx context.Context) ([]Entry, error) {
 	fav, err := s.St.Favorites(ctx)
 	if err != nil {
@@ -159,17 +181,7 @@ func (s *Service) localFavorites(ctx context.Context) ([]Entry, error) {
 	}
 	out := make([]Entry, 0, len(items))
 	for _, it := range items {
-		e := s.resolve(it)
-		if key, byKey := strings.CutPrefix(it.Ref, refOnline); byKey && e.Track != nil && !sameRecording(*e.Track, it) {
-			e.Track, e.State, e.Key = nil, StateMissing, key
-			e.Source, _, _ = strings.Cut(key, ":")
-			if s.Online != nil && s.Online.Enabled(e.Source) {
-				e.State = StateOnline
-			} else if s.Online != nil && len(s.Online.Order()) > 0 {
-				e.State, e.Key, e.ByName = StateOnline, online.NameKey(it.Title, it.Artist), true
-			}
-		}
-		out = append(out, e)
+		out = append(out, s.resolveLocalFavorite(it))
 	}
 	return out, nil
 }
@@ -247,13 +259,16 @@ func (s *Service) localFavoriteItems(ctx context.Context, it store.ListItem) (in
 		return 0, nil, err
 	}
 	var matches []store.ListItem
-	path, byPath := strings.CutPrefix(it.Ref, refLibrary)
-	t, tracked := s.Lib.ByPath(path)
+	var trackedID int64
+	if e := s.resolveLocalFavorite(it); e.Track != nil {
+		trackedID = e.Track.ID
+	}
 	for _, existing := range items {
 		if sameItem(existing, it) {
 			matches = append(matches, existing)
-		} else if byPath && tracked && strings.HasPrefix(existing.Ref, refLibrary) {
-			if v, ok := s.Lib.ByPath(strings.TrimPrefix(existing.Ref, refLibrary)); ok && v.ID == t.ID {
+		} else if trackedID != 0 {
+			// 与 localFavorites 共用解析规则：切服务器、改路径或在线转存对应到同一首曲库曲目时一并匹配。
+			if e := s.resolveLocalFavorite(existing); e.Track != nil && e.Track.ID == trackedID {
 				matches = append(matches, existing)
 			}
 		}
@@ -268,11 +283,22 @@ func (s *Service) setLocalFavorite(ctx context.Context, it store.ListItem, on bo
 	}
 	if on {
 		if len(matches) != 0 {
+			if path, ok := strings.CutPrefix(it.Ref, refLibrary); ok {
+				s.Lib.Mark(path, true)
+			}
+			if e := s.resolveLocalFavorite(it); e.Track != nil {
+				s.Lib.Mark(e.Track.ListPath(), true)
+			}
 			return false, nil
 		}
 		n, err := s.St.AddListItems(ctx, id, []store.ListItem{it})
-		if path, ok := strings.CutPrefix(it.Ref, refLibrary); ok && n > 0 {
-			s.Lib.Mark(path, true)
+		if n > 0 {
+			if path, ok := strings.CutPrefix(it.Ref, refLibrary); ok {
+				s.Lib.Mark(path, true)
+			}
+			if e := s.resolveLocalFavorite(it); e.Track != nil {
+				s.Lib.Mark(e.Track.ListPath(), true)
+			}
 		}
 		return n > 0, err
 	}
@@ -281,10 +307,22 @@ func (s *Service) setLocalFavorite(ctx context.Context, it store.ListItem, on bo
 		changed, err := s.St.RemoveListItem(ctx, id, item)
 		cleared = cleared || changed
 		if err != nil {
+			if cleared {
+				_ = s.favoriteMarks(context.WithoutCancel(ctx))
+			}
 			return cleared, err
 		}
-		if path, ok := strings.CutPrefix(item.Ref, refLibrary); ok && changed {
-			s.Lib.Mark(path, false)
+	}
+	if cleared {
+		if err := s.favoriteMarks(context.WithoutCancel(ctx)); err != nil {
+			for _, item := range matches {
+				if path, ok := strings.CutPrefix(item.Ref, refLibrary); ok {
+					s.Lib.Mark(path, false)
+				}
+			}
+			if path, ok := strings.CutPrefix(it.Ref, refLibrary); ok {
+				s.Lib.Mark(path, false)
+			}
 		}
 	}
 	return cleared, nil
@@ -297,6 +335,35 @@ func (s *Service) SetFavorite(ctx context.Context, sg Song, on bool) (bool, erro
 		err = fmt.Errorf("%s的收藏没能更新", strings.Join(failed, "、"))
 	}
 	return changed > 0, err
+}
+
+// cutOff: Feiniu's favourites are read up to a limit, and may go on after it.
+func cutOff(r library.Server, songs []library.RemoteSong) bool {
+	return r.Kind() == library.KindFeiniu && len(songs) >= feiniu.ListMax
+}
+
+// Feiniu may hold the real song, its old cuts, or both. Explicit removal takes out
+// the listed entries and always a known favourite itself, which the list may not
+// show yet; if the list is cut off, every possible entry of a known favourite.
+// With an error, only the known favourite itself is left to try.
+// What the cuts mean is asked after the read, which a scan may overtake.
+func (s *Service) feiniuFavorites(ctx context.Context, r library.Server, t store.TrackRow, was bool) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	fav, err := r.Favorites(ctx)
+	if err != nil && was {
+		return []string{t.GUID}, err
+	}
+	if err != nil {
+		return nil, err
+	}
+	ids := append([]string{t.GUID}, s.Lib.FeiniuCuts(t.Path)...)
+	if was && cutOff(r, fav) {
+		return ids, nil
+	}
+	return slices.DeleteFunc(ids, func(guid string) bool {
+		return !(was && guid == t.GUID) && !slices.ContainsFunc(fav, func(song library.RemoteSong) bool { return song.GUID == guid })
+	}), nil
 }
 
 // WriteFavorites updates TrackFerry and all enabled libraries holding a copy. A target
@@ -353,15 +420,26 @@ func (s *Service) WriteFavorites(ctx context.Context, sg Song, on bool, targets 
 			c, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			was, err := s.St.TrackFavorite(c, t.ID)
-			if err == nil {
+			if err != nil {
+				out[i+1] = outcome(r.Kind(), r.Name(), false, err)
+				return
+			}
+			ids := []string{t.GUID}
+			if !on && r.Kind() == library.KindFeiniu && len(s.Lib.FeiniuCuts(t.Path)) > 0 {
+				ids, err = s.feiniuFavorites(c, r, t, was)
+				was = was || len(ids) > 0
+			}
+			for _, guid := range ids {
 				// A second client may already have made the change. If the provider
 				// returns a refusal, verify the target state there before reporting it.
-				err = r.Favorite(c, t.GUID, on)
-				if err != nil && c.Err() == nil {
-					if remote, read := r.Favorites(c); read == nil && slices.ContainsFunc(remote, func(song library.RemoteSong) bool { return song.GUID == t.GUID }) == on {
-						err = nil
+				// A list cut off at its limit cannot prove that a favourite is gone.
+				failed := r.Favorite(c, guid, on)
+				if failed != nil && c.Err() == nil {
+					if remote, read := r.Favorites(c); read == nil && (on || !cutOff(r, remote)) && slices.ContainsFunc(remote, func(song library.RemoteSong) bool { return song.GUID == guid }) == on {
+						failed = nil
 					}
 				}
+				err = cmp.Or(err, failed)
 			}
 			if err == nil {
 				err = s.St.SetFavorite(context.WithoutCancel(c), t.ID, on)

@@ -254,6 +254,7 @@ func waitState(t *testing.T, m *Manager, want string) QRStatus {
 }
 
 func TestQRLoginLinksAccountAndFindsSpeakersViaMasterVariant(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	f.plainEmpty = true
 	path := filepath.Join(t.TempDir(), "private", "xiaomi.json")
@@ -304,6 +305,7 @@ func TestQRLoginLinksAccountAndFindsSpeakersViaMasterVariant(t *testing.T) {
 }
 
 func TestQRUsesOfficialImageUnlessBackupIsRequested(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	official, err := qrcode.Encode("https://login", qrcode.Low, 240)
 	if err != nil {
@@ -339,6 +341,7 @@ func TestQRUsesOfficialImageUnlessBackupIsRequested(t *testing.T) {
 }
 
 func TestSyncRenewsRejectedServiceToken(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	path := filepath.Join(t.TempDir(), "xiaomi.json")
 	m, rec := newManager(t, f, path)
@@ -358,6 +361,7 @@ func TestSyncRenewsRejectedServiceToken(t *testing.T) {
 }
 
 func TestSyncReportsRelinkWhenPassTokenRevoked(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	m, _ := newManager(t, f, filepath.Join(t.TempDir(), "xiaomi.json"))
 	m.StartQR(context.Background())
@@ -385,6 +389,7 @@ func TestSyncReportsRelinkWhenPassTokenRevoked(t *testing.T) {
 }
 
 func TestEmptyAccountIsReportedAsEmpty(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	f.plainEmpty = true
 	m, _ := newManager(t, f, filepath.Join(t.TempDir(), "xiaomi.json"))
@@ -401,7 +406,37 @@ func TestEmptyAccountIsReportedAsEmpty(t *testing.T) {
 	}
 }
 
+// 返回的全是认不出的条目，是没读到，不是账号里没有音箱，也不能把原来的都当成离开了。
+func TestEntriesWithoutDeviceIDAreNotAnEmptyAccount(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	m, rec := newManager(t, f, filepath.Join(t.TempDir(), "xiaomi.json"))
+	m.StartQR(context.Background())
+	close(f.scanned)
+	waitState(t, m, QRLinked)
+	kept := rec.devs
+	if len(kept) != 1 || kept[0].Account == "" || strings.Contains(kept[0].Account, "12345678") {
+		t.Fatalf("%+v", kept)
+	}
+	var list string
+	f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"code":0,"data":%s}`, list)
+	})
+	list = `[{},{"deviceID":" "}]`
+	if info := m.Sync(context.Background()); info.Outcome != SyncError || info.ErrorKind != KindProtocol {
+		t.Fatalf("sync = %+v", info)
+	}
+	if len(rec.devs) != 1 || rec.devs[0] != kept[0] {
+		t.Fatalf("saved %+v", rec.devs)
+	}
+	list = `[{},{"deviceID":"d2"}]`
+	if info := m.Sync(context.Background()); info.Outcome != SyncOK || info.Count != 1 || rec.devs[0].DeviceID != "d2" {
+		t.Fatalf("sync = %+v, saved %+v", info, rec.devs)
+	}
+}
+
 func TestUnlinkRemovesCredentials(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	path := filepath.Join(t.TempDir(), "xiaomi.json")
 	m, _ := newManager(t, f, path)
@@ -420,6 +455,7 @@ func TestUnlinkRemovesCredentials(t *testing.T) {
 }
 
 func TestExpiredPollEndsLogin(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	f.srv.Config.Handler = func(orig http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -442,6 +478,7 @@ func TestExpiredPollEndsLogin(t *testing.T) {
 }
 
 func TestConversationsParsesRecordsAndRenewsToken(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	m, _ := newManager(t, f, filepath.Join(t.TempDir(), "xiaomi.json"))
 	if _, err := m.Conversations(context.Background(), "d1", "LX06", 5); err != ErrNotLinked {

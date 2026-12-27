@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, ApiError, type Album, type Artist, type Collection, type Device, type HereListed, type OnlineShelf, type OnlineSong, type Track, shelfList } from '../api';
-import { acquireChanged, downloadIcon } from '../components/Acquire';
+import { acquireChanged, downloadIcon, useAcquire } from '../components/Acquire';
 import { AddToSheet } from '../components/AddTo';
 import { Cover } from '../components/Cover';
 import { Heart } from '../components/Heart';
 import { useOnline, useShelves } from '../components/Online';
 import { Segments } from '../components/Segments';
+import { MVMenu, MVTag } from '../components/MV';
 import { Sheet } from '../components/Sheet';
 import { SourceIcon } from '../components/SourceIcon';
 import { SpeakerChip } from '../components/SpeakerChip';
@@ -114,6 +115,7 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
   const [artists, setArtists] = useState<Artist[]>([]);
   const [busy, setBusy] = useState('');
   const [more, setMore] = useState<Song | null>(null);
+  const { overview: acq } = useAcquire(!!more && !listen && !!more.online && !more.online.restricted && !more.online.dead);
   const [adding, setAdding] = useState<Song | null>(null);
   const [toast, say] = useToast();
   const input = useRef<HTMLInputElement>(null);
@@ -129,7 +131,14 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
     setError(null);
     if (!key) { setFound(null); return; }
     let on = true;
-    const t = setTimeout(() => api.searchLibrary(key).then((r) => on && setFound({ q: key, tracks: r.tracks ?? [], artists: r.artists ?? [], albums: r.albums ?? [] }), (e) => on && setError((e as ApiError).message)), 160);
+    const t = setTimeout(() => api.searchLibrary(key).then((r) => {
+      if (on) setFound({ q: key, tracks: r.tracks ?? [], artists: r.artists ?? [], albums: r.albums ?? [] });
+    }, (e) => {
+      if (!on) return;
+      // 等结果时保留上一次的列表，失败后别让旧歌一直挂在新词下面。
+      setFound(null);
+      setError((e as ApiError).message);
+    }), 160);
     return () => { on = false; clearTimeout(t); };
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -154,8 +163,8 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
     setBusy(s.key);
     // 搜的就是这首歌（歌名和搜的词对得上）：只放它，放完按“连续播放”的设置接着放。
     // 别的搜法（歌手、关键词）才把搜到的歌排成列表；同名的版本、翻唱只留点的这首。
-    const t = bare(s.title), k = bare(key);
-    const named = !!k && (t.includes(k) || (t.length >= 2 && k.includes(t)));
+    const t = bare(s.title), ta = s.online?.also ? bare(s.online.also) : '', k = bare(key);
+    const named = !!k && (t.includes(k) || (t.length >= 2 && k.includes(t)) || (!!ta && (ta.includes(k) || (ta.length >= 2 && k.includes(ta)))));
     const seen = new Set<string>();
     const songs = named ? [] : (row ?? []).filter((x) => {
       if (x.online?.restricted || x.online?.dead) return false;
@@ -252,7 +261,7 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
         <button type="button" className="hit" disabled={locked || !!busy} onClick={() => (pick ? pick() : play(s, 'now', all))} aria-label={`播放${s.title}${s.artist ? `，${s.artist}` : ''}`}>
           <i>{s.track || s.online?.cover ? <Cover cover={s.track ? s.track.cover : s.online!.cover} title={s.title} artist={s.artist} /> : <SourceIcon name={s.online!.source} origin={s.online!.origin} keyHint={s.key} />}{busy === s.key ? <span className="spinner" /> : here ? <em className="eq" aria-hidden="true"><u /><u /><u /></em> : null}</i>
           <span>
-            <b>{s.title}</b>
+            <b>{s.title}{s.online?.also ? <span className="hit-also">（{s.online.also}）</span> : null}</b>
             <small>
               {s.track
                 ? [artistText, singer(s.track.album)].filter(Boolean).join('　')
@@ -268,6 +277,7 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
             </small>
           </span>
         </button>
+        {s.track && <MVTag song={s.track} />}
         {!locked && <button type="button" className="hit-more" onClick={() => setMore(s)} aria-haspopup="dialog" aria-label={`${s.title}，更多操作`}>{dots()}</button>}
       </li>
     );
@@ -290,7 +300,7 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
           {q && <button type="button" onClick={() => { setQ(''); input.current?.focus(); }} aria-label="清空"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M2 2l12 12M14 2L2 14" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" /></svg></button>}
         </form>
       </div>
-      {error && <p className="field-error" role="alert">{error}</p>}
+      {here && error && <p className="field-error" role="alert">{error}</p>}
 
       {!key && (
         <>
@@ -312,7 +322,9 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
             {KINDS.map(([k, label]) => {
               const n = count[k];
               const known = k === 'artist' ? (here ? ready : !!artistsOnline.res) : k === 'album' ? (here ? ready : !!albumsOnline.res) : ready;
-              return <button key={k} type="button" aria-pressed={kind === k} disabled={kind !== k && known && n === 0} onClick={() => setKind(k)}>{label}{n !== undefined && known && <small className="num">{n}{k === 'song' ? plus(songsMore) : ''}</small>}</button>;
+              return <button key={k} type="button" aria-pressed={kind === k} disabled={kind !== k && known && n === 0} onClick={() => setKind(k)}>
+                {label}{n !== undefined && <small className="num">{known && <>{n}{k === 'song' ? plus(songsMore) : ''}</>}</small>}
+              </button>;
             })}
           </div>
           {!here && !online.res && !online.busy && <button type="button" className="btn ask-online" onClick={() => { ask(); input.current?.blur(); }}>{online.error ? '再搜一次' : `在线搜“${key}”`}</button>}
@@ -342,7 +354,7 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
       {more && (
         <Sheet title={more.title} className="track-menu-sheet" onClose={() => setMore(null)}>
           <p className="sheet-by">
-            {joinParts([
+            <span>{joinParts([
               more.artist,
               more.track
                 ? length(more.track.duration_ms)
@@ -353,8 +365,8 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
                   </span>
                 ),
               more.online && length(more.online.duration_ms),
-            ])}
-            {(more.track || more.online && !more.online.restricted && !more.online.dead) && <Heart trackID={more.track?.id} online={more.online?.key} title={more.title} />}
+            ])}</span>
+            {(more.track || more.online && !more.online.restricted && !more.online.dead) && <Heart inline trackID={more.track?.id} online={more.online?.key} title={more.title} />}
           </p>
           {(connected(devices).length > 0 || tvs.some((item) => item.online)) && <div className="track-menu-output"><SpeakerChip devices={devices} value={target} onChange={setTarget} title="播放到" showTitle televisions inline /></div>}
           <div className="send">
@@ -364,7 +376,8 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
           <div className="picks plain">
             {more.track && <button type="button" onClick={() => { play(more, 'last'); setMore(null); }}><i><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M4 6h16M4 11h16M4 16h6M17 14v7M13.5 17.5h7" /></svg></i><span><b>放到队尾</b></span></button>}
             {(more.track || more.online && !more.online.restricted && !more.online.dead) && <button type="button" onClick={() => { setAdding(more); setMore(null); }}><i><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M2 4.5h13M2 10h9M2 15.5h7M15.5 10.5v8M11.5 14.5h8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></i><span><b>加入歌单</b></span></button>}
-            {!listen && more.online && !more.online.restricted && !more.online.dead && <button type="button" onClick={() => void downloadToLibrary(more)}><i>{downloadIcon}</i><span><b>转存到曲库</b><small>经{said}转存进曲库</small></span></button>}
+            {more.track && <MVMenu song={more.track} close={() => setMore(null)} />}
+            {!listen && acq?.status.ready && more.online && !more.online.restricted && !more.online.dead && <button type="button" onClick={() => void downloadToLibrary(more)}><i>{downloadIcon}</i><span><b>转存到曲库</b><small>经{said}转存进曲库</small></span></button>}
             {more.track?.album_id && <button type="button" onClick={() => { setMore(null); navigate({ page: 'library', kind: 'album', id: more.track!.album_id! }); }}><i><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="2.4" /></svg></i><span><b>看专辑</b><small>{more.track.album}</small></span></button>}
             {people(more.artist).map((a) => <button key={a} type="button" onClick={() => { const s = more; setMore(null); if (s.track) navigate({ page: 'library', kind: 'artist', id: a }); else look(a); }}><i><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4" /><path d="M4.5 20c1-4.4 4-6 7.5-6s6.5 1.6 7.5 6" /></svg></i><span><b>{more.track ? '看歌手' : '搜这位歌手'}</b><small>{a}</small></span></button>)}
           </div>

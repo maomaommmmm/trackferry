@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"trackferry/internal/aimode"
 	"trackferry/internal/alarm"
 	"trackferry/internal/config"
 	"trackferry/internal/logx"
@@ -61,6 +62,7 @@ func doAuthReq(h http.Handler, method, path string, body []byte) *httptest.Respo
 }
 
 func TestDiagnosticsSanitizesLogsAndSubsonic(t *testing.T) {
+	t.Parallel()
 	_, h, _ := newOpsTestServer(t)
 	w := doAuthReq(h, http.MethodGet, "/api/diagnostics", nil)
 	if w.Code != http.StatusOK {
@@ -75,6 +77,7 @@ func TestDiagnosticsSanitizesLogsAndSubsonic(t *testing.T) {
 }
 
 func TestConfigExportImportAndAlarmSafety(t *testing.T) {
+	t.Parallel()
 	_, h, st := newOpsTestServer(t)
 	ctx := context.Background()
 	_ = st.SetSetting(ctx, "demo_pref", "on")
@@ -134,6 +137,7 @@ func TestConfigExportImportAndAlarmSafety(t *testing.T) {
 
 // 导出不带本机路径和服务器地址；导入只收白名单里取值合法的设置，闹钟走与新建相同的校验。
 func TestConfigBackupPortableSettingsAndAlarmChecks(t *testing.T) {
+	t.Parallel()
 	_, h, st := newOpsTestServer(t)
 	ctx := context.Background()
 	_ = st.SetSetting(ctx, "play.hours", "6")
@@ -206,6 +210,7 @@ func TestConfigBackupPortableSettingsAndAlarmChecks(t *testing.T) {
 }
 
 func TestAlarmCalendarRefreshEndpoint(t *testing.T) {
+	t.Parallel()
 	srv, h, _ := newOpsTestServer(t)
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/2026.json" {
@@ -238,6 +243,7 @@ func TestAlarmCalendarRefreshEndpoint(t *testing.T) {
 
 // 日志流要经过完整的中间件，并且活得比服务器写超时久。
 func TestLogsStreamThroughMiddleware(t *testing.T) {
+	t.Parallel()
 	srv, h, _ := newOpsTestServer(t)
 	ts := httptest.NewUnstartedServer(h)
 	ts.Config.WriteTimeout = 200 * time.Millisecond
@@ -263,4 +269,40 @@ func TestLogsStreamThroughMiddleware(t *testing.T) {
 		}
 	}
 	t.Fatalf("没有收到日志：%v", sc.Err())
+}
+
+func TestDiagnosticsTellsHowAIIsSetUpWithoutSecrets(t *testing.T) {
+	t.Parallel()
+	srv, h, _ := newOpsTestServer(t)
+	ai, err := aimode.New(filepath.Join(t.TempDir(), "ai.json"), nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := ai.View().Config
+	cfg.Enabled, cfg.Phrase = true, "芝麻开门吧"
+	cfg.Chat = aimode.Provider{Kind: "chat", URL: "http://model.local/v1", Model: "m", Key: "sk-secret"}
+	cfg.Devices = []aimode.DevicePrefs{{ID: "d1"}}
+	if err := ai.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	srv.AI = ai
+	body := doAuthReq(h, http.MethodGet, "/api/diagnostics", nil).Body.String()
+	var got struct {
+		Devices []struct{ Ref string }
+		AI      struct {
+			Enabled bool
+			Devices []string
+		}
+	}
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.AI.Enabled || len(got.AI.Devices) != 1 || len(got.Devices) != 1 || got.AI.Devices[0] != got.Devices[0].Ref {
+		t.Fatalf("%+v", got)
+	}
+	for _, leak := range []string{"sk-secret", "model.local", "芝麻"} {
+		if strings.Contains(body, leak) {
+			t.Fatal("leaked", leak)
+		}
+	}
 }

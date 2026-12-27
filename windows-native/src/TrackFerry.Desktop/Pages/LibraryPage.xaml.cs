@@ -7,13 +7,16 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 using TrackFerry.CoreBridge.Data;
 using TrackFerry.CoreBridge.Models;
+using TrackFerry.Desktop.Controls;
 using TrackFerry.Desktop.Services;
+using TrackFerry.Desktop.ViewModels;
 
 namespace TrackFerry.Desktop.Pages;
 
 public sealed partial class LibraryPage : Page
 {
     private readonly AppServices _services = AppServices.Instance;
+    private readonly LibraryPageRequests _requests = new();
     private string _mode = "wall";
     private IReadOnlyList<TrackItem> _wallFavTracks = Array.Empty<TrackItem>();
     private IReadOnlyList<TrackItem> _wallAllTracks = Array.Empty<TrackItem>();
@@ -40,12 +43,28 @@ public sealed partial class LibraryPage : Page
             _services.ThemeManager.ThemeChanged += OnThemeChanged;
             _services.CoreRepository.LibraryChanged -= OnLibraryChanged;
             _services.CoreRepository.LibraryChanged += OnLibraryChanged;
+            _services.MvTracks.Changed -= MarkMvs;
+            _services.MvTracks.Changed += MarkMvs;
+            MarkMvs();
         };
         Unloaded += (_, _) =>
         {
+            _requests.Begin();
+            CancelFolderRequests();
+            _services.MvTracks.Changed -= MarkMvs;
             _services.ThemeManager.ThemeChanged -= OnThemeChanged;
             _services.CoreRepository.LibraryChanged -= OnLibraryChanged;
         };
+    }
+
+    private void MarkMvs()
+    {
+        MarkFolderMvs();
+        MvMark.SyncIn(WallFavPreviewLeft, _services.MvTracks);
+        MvMark.SyncIn(WallFavPreviewRight, _services.MvTracks);
+        MvMark.SyncIn(WallRandomPicksLeft, _services.MvTracks);
+        MvMark.SyncIn(WallRandomPicksRight, _services.MvTracks);
+        MvMark.SyncIn(AllSongsList, _services.MvTracks);
     }
 
     /// <summary>后台同步拿到新东西：原地换数据，不再盖加载层，不打断正在看的人。</summary>
@@ -57,7 +76,14 @@ public sealed partial class LibraryPage : Page
             {
                 switch (_mode)
                 {
-                    case "wall": await RenderWallFrontAsync(); break;
+                    case "wall":
+                        _ = RefreshFoldersTabVisibilityAsync(); // 同步又通了：文件夹入口也重新问一次
+                        await RenderWallFrontAsync();
+                        break;
+                    case "folders":
+                        _folderTree = null;
+                        if (_folderLoad == null) await LoadFoldersViewAsync(_activeFolderId, resetTrackSort: false);
+                        break;
                     case "albums": await LoadAlbumsPageAsync(reset: true); break;
                     case "artists": await LoadArtistsPageAsync(reset: true); break;
                     case "playlists": PlaylistsGridView.ItemsSource = await _services.ActiveRepository.GetPlaylistsAsync(); break;
@@ -74,6 +100,12 @@ public sealed partial class LibraryPage : Page
         {
             SyncSubTabButtons(_mode);
             if (_mode == "wall") await RenderWallFrontAsync();
+            // 文件夹页的行、卡片、按钮都是按当时的配色画的：换主题要整页重画，不然深浅混在一起。
+            if (_mode == "folders")
+            {
+                RenderFolderTreeList();
+                if (_folderDetail != null) RenderFolderDetail(_folderDetail);
+            }
         });
     }
 
@@ -93,6 +125,7 @@ public sealed partial class LibraryPage : Page
 
         StyleTab(TabWallBtn, mode == "wall");
         StyleTab(TabAllBtn, mode == "tracks");
+        StyleTab(TabFoldersBtn, mode == "folders");
         StyleTab(TabAlbumsBtn, mode == "albums");
         StyleTab(TabArtistsBtn, mode == "artists");
         StyleTab(TabPlaylistsBtn, mode == "playlists");
@@ -102,11 +135,14 @@ public sealed partial class LibraryPage : Page
 
     private async Task LoadModeAsync(string mode)
     {
+        var request = _requests.Begin();
         if (!_services.CanUseHomeControl)
         {
             TabMissingBtn.Visibility = Visibility.Collapsed;
             if (mode == "missing") mode = "wall";
         }
+        if (mode != "folders") CancelFolderRequests();
+        _folderTree = null;
         _mode = mode;
         LibraryEmblem.Visibility = mode == "wall" ? Visibility.Visible : Visibility.Collapsed;
         SyncSubTabButtons(mode);
@@ -114,6 +150,8 @@ public sealed partial class LibraryPage : Page
         LocalFilterBox.Visibility = listMode ? Visibility.Visible : Visibility.Collapsed;
         PlayAllButton.Visibility = listMode || mode == "wall" ? Visibility.Visible : Visibility.Collapsed;
         RandomAllButton.Visibility = mode == "tracks" ? Visibility.Visible : Visibility.Collapsed;
+        ImportPlaylistTopBtn.Visibility = mode == "playlists" ? Visibility.Visible : Visibility.Collapsed;
+        ExportFavoritesTopBtn.Visibility = mode == "favorites" ? Visibility.Visible : Visibility.Collapsed;
 
         LoadingRing.IsActive = true;
         LoadingPanel.Visibility = Visibility.Visible;
@@ -123,6 +161,7 @@ public sealed partial class LibraryPage : Page
 
         WallFrontScroll.Visibility = Visibility.Collapsed;
         TrackTable.Visibility = Visibility.Collapsed;
+        FoldersView.Visibility = Visibility.Collapsed;
         AlbumsGridView.Visibility = Visibility.Collapsed;
         ArtistsGridView.Visibility = Visibility.Collapsed;
         PlaylistsGridView.Visibility = Visibility.Collapsed;
@@ -130,64 +169,77 @@ public sealed partial class LibraryPage : Page
 
         try
         {
+            FrameworkElement content;
             switch (mode)
             {
                 case "wall":
                     PageHeading.Text = "曲库";
                     PageSubHeading.Text = "";
+                    _ = RefreshFoldersTabVisibilityAsync();
                     await RenderWallFrontAsync();
-                    WallFrontScroll.Visibility = Visibility.Visible;
+                    content = WallFrontScroll;
+                    break;
+
+                case "folders":
+                    PageHeading.Text = "文件夹";
+                    PageSubHeading.Text = "按实际目录结构浏览与连播";
+                    await LoadFoldersViewAsync(_activeFolderId);
+                    content = FoldersView;
                     break;
 
                 case "favorites":
                     PageHeading.Text = "我的收藏";
                     PageSubHeading.Text = "所有曲库里收藏的歌，同一首只出现一次";
-                    var favs = await ReadFavoritesAsync();
-                    TrackTable.BindTracks(favs);
-                    TrackTable.Visibility = Visibility.Visible;
+                    await _requests.BindAsync(ReadFavoritesAsync(request), rows => TrackTable.BindTracks(rows));
+                    content = TrackTable;
                     break;
 
                 case "albums":
                     PageHeading.Text = "专辑";
                     PageSubHeading.Text = "";
                     await LoadAlbumsPageAsync(reset: true);
-                    AlbumsGridView.Visibility = Visibility.Visible;
+                    content = AlbumsGridView;
                     break;
 
                 case "artists":
                     PageHeading.Text = "歌手";
                     PageSubHeading.Text = "";
                     await LoadArtistsPageAsync(reset: true);
-                    ArtistsGridView.Visibility = Visibility.Visible;
+                    content = ArtistsGridView;
                     break;
 
                 case "playlists":
                     PageHeading.Text = "歌单";
                     PageSubHeading.Text = "";
-                    PlaylistsGridView.ItemsSource = await _services.ActiveRepository.GetPlaylistsAsync();
-                    PlaylistsGridView.Visibility = Visibility.Visible;
+                    var playlists = await _services.ActiveRepository.GetPlaylistsAsync();
+                    if (_requests.IsCurrent(request)) PlaylistsGridView.ItemsSource = playlists;
+                    content = PlaylistsGridView;
                     break;
 
                 case "missing":
                     PageHeading.Text = "缺歌清单";
                     PageSubHeading.Text = "小爱点歌或搜索时没找到的歌，可以转存进曲库";
                     await RenderMissingTracksAsync();
-                    MissingScrollView.Visibility = Visibility.Visible;
+                    content = MissingScrollView;
                     break;
 
                 default:
                     PageHeading.Text = "全部歌曲";
                     PageSubHeading.Text = "点列头排序，右键看更多操作";
                     await BindLibraryTracksAsync();
-                    TrackTable.Visibility = Visibility.Visible;
+                    content = TrackTable;
                     break;
             }
+            if (_requests.IsCurrent(request)) content.Visibility = Visibility.Visible;
         }
         finally
         {
-            LoadingRing.IsActive = false;
-            LoadingPanel.Visibility = Visibility.Collapsed;
-            PageSubHeading.Visibility = string.IsNullOrEmpty(PageSubHeading.Text) ? Visibility.Collapsed : Visibility.Visible;
+            if (_requests.IsCurrent(request))
+            {
+                LoadingRing.IsActive = false;
+                LoadingPanel.Visibility = Visibility.Collapsed;
+                PageSubHeading.Visibility = string.IsNullOrEmpty(PageSubHeading.Text) ? Visibility.Collapsed : Visibility.Visible;
+            }
         }
     }
 
@@ -196,15 +248,15 @@ public sealed partial class LibraryPage : Page
         if (_services.ActiveRepository is CoreMusicRepository core)
             await TrackTable.BindPagedTracksAsync(core);
         else
-            TrackTable.BindTracks(await _services.ActiveRepository.GetLibraryTracksAsync());
+            await _requests.BindAsync(_services.ActiveRepository.GetLibraryTracksAsync(), rows => TrackTable.BindTracks(rows));
     }
 
-    private async Task<IReadOnlyList<TrackItem>> ReadFavoritesAsync()
+    private async Task<IReadOnlyList<TrackItem>> ReadFavoritesAsync(int? request = null)
     {
         try { return await _services.ActiveRepository.GetFavoriteTracksAsync(); }
         catch (InvalidOperationException error)
         {
-            _services.MainWindow?.ShowToast(error.Message);
+            if (request is null || _requests.IsCurrent(request.Value)) _services.MainWindow?.ShowToast(error.Message);
             return Array.Empty<TrackItem>();
         }
     }
@@ -362,7 +414,9 @@ public sealed partial class LibraryPage : Page
 
         var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
         info.Children.Add(new TextBlock { Text = t.Title, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(p.Ink), TextTrimming = TextTrimming.CharacterEllipsis });
-        info.Children.Add(new TextBlock { Text = $"{t.ArtistName} · {t.AlbumTitle}", FontSize = 12, Foreground = new SolidColorBrush(p.Ink2), TextTrimming = TextTrimming.CharacterEllipsis });
+        info.Children.Add(MvMark.SubLine(t,
+            new TextBlock { Text = $"{t.ArtistName} · {t.AlbumTitle}", FontSize = 12, Foreground = new SolidColorBrush(p.Ink2), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center },
+            p, _services));
         Grid.SetColumn(info, 1);
         grid.Children.Add(info);
 
@@ -382,8 +436,9 @@ public sealed partial class LibraryPage : Page
         };
         card.PointerEntered += (_, _) => grid.Background = hover;
         card.PointerExited += (_, _) => grid.Background = null;
-        card.Tapped += async (_, _) =>
+        card.Tapped += async (_, args) =>
         {
+            if (MvMark.FromButton(args.OriginalSource, card)) return;
             if (!favorites) await _services.PlaybackStore.PlayQueueAsync(list, idx);
             else
             {
@@ -393,6 +448,7 @@ public sealed partial class LibraryPage : Page
                 else _services.MainWindow?.ShowToast("收藏已变化，请刷新");
             }
         };
+        MvMark.AttachContextMenu(card, t, _services);
         return card;
     }
 
@@ -511,7 +567,9 @@ public sealed partial class LibraryPage : Page
 
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
             info.Children.Add(new TextBlock { Text = t.Title, FontSize = 13.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(p.Ink), TextTrimming = TextTrimming.CharacterEllipsis });
-            info.Children.Add(new TextBlock { Text = t.ArtistName, FontSize = 12, Foreground = new SolidColorBrush(p.Ink2), TextTrimming = TextTrimming.CharacterEllipsis });
+            info.Children.Add(MvMark.SubLine(t,
+                new TextBlock { Text = t.ArtistName, FontSize = 12, Foreground = new SolidColorBrush(p.Ink2), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center },
+                p, _services));
             Grid.SetColumn(info, 2);
             row.Children.Add(info);
 
@@ -525,7 +583,12 @@ public sealed partial class LibraryPage : Page
 
             row.PointerEntered += (_, _) => row.Background = hover;
             row.PointerExited += (_, _) => row.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-            row.Tapped += async (_, _) => await _services.PlaybackStore.PlayQueueAsync(list, idx);
+            row.Tapped += async (_, args) =>
+            {
+                if (MvMark.FromButton(args.OriginalSource, row)) return;
+                await _services.PlaybackStore.PlayQueueAsync(list, idx);
+            };
+            MvMark.AttachContextMenu(row, t, _services);
             AllSongsList.Children.Add(row);
         }
     }
@@ -569,7 +632,7 @@ public sealed partial class LibraryPage : Page
             var tracks = await _services.CoreRepository.GetRandomLibraryTracksAsync();
             if (!IsLoaded) return;
             if (tracks.Count == 0) _services.MainWindow?.ShowToast("暂时没有可随机播放的歌曲");
-            else await _services.PlaybackStore.PlayQueueAsync(tracks);
+            else await _services.PlaybackStore.PlayQueueAsync(tracks, shuffled: true);
         }
         finally { button.IsEnabled = true; }
     }
@@ -676,6 +739,8 @@ public sealed partial class LibraryPage : Page
     private async Task RenderMissingTracksAsync()
     {
         var items = await _services.ApiClient.GetMissingTracksAsync();
+        var acquireReady = _services.CanUseHomeControl && (_services.IsSandboxMode ||
+            (_services.LiveApiClient is { } liveApi && await liveApi.IsAcquireReadyAsync()));
         MissingListStack.Children.Clear();
         var palette = _services.ThemeManager.CurrentPalette;
 
@@ -712,23 +777,25 @@ public sealed partial class LibraryPage : Page
             info.Children.Add(new TextBlock { Text = $"{item.Title} — {item.Artist}", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
             info.Children.Add(new TextBlock { Text = $"由 {item.RequestedBy} 点过 {item.RequestCount} 次 · {item.Reason}", FontSize = 12, Foreground = new SolidColorBrush(palette.Ink2) });
 
-            var acquireBtn = new Button
-            {
-                Content = "转存到曲库",
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(14, 6, 14, 6),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            acquireBtn.Click += async (_, _) =>
-            {
-                var res = await _services.ApiClient.AcquireTrackToLibraryAsync(item.Title, item.Artist);
-                PageSubHeading.Text = res.Message;
-                await RenderMissingTracksAsync();
-            };
-            Grid.SetColumn(acquireBtn, 1);
-
             grid.Children.Add(info);
-            grid.Children.Add(acquireBtn);
+            if (acquireReady)
+            {
+                var acquireBtn = new Button
+                {
+                    Content = "转存到曲库",
+                    CornerRadius = new CornerRadius(12),
+                    Padding = new Thickness(14, 6, 14, 6),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                acquireBtn.Click += async (_, _) =>
+                {
+                    var res = await _services.ApiClient.AcquireTrackToLibraryAsync(item.Title, item.Artist);
+                    PageSubHeading.Text = res.Message;
+                    await RenderMissingTracksAsync();
+                };
+                Grid.SetColumn(acquireBtn, 1);
+                grid.Children.Add(acquireBtn);
+            }
             card.Child = grid;
             MissingListStack.Children.Add(card);
         }

@@ -61,12 +61,16 @@ type Track struct {
 	Lost     func() bool   // the speaker hung up before it had everything; optional
 	// Resume prepares the same song from a point and says where it really starts; optional.
 	Resume func(ctx context.Context, at time.Duration) (Track, time.Duration, error)
+	// ResumeWait allows a cold cache to be rebuilt before seeking.
+	ResumeWait time.Duration
 	// Seekable: its format can be started in the middle.
 	Seekable bool
 	// MP3: a lossless song that reaches the speaker converted to 320k MP3.
 	MP3 bool
 	// AltPrepare 在首次从在家无损切到在外线路时按需准备 320k MP3 省流版本；可选。
 	AltPrepare func(ctx context.Context) (Track, bool)
+	// onStart 在接管真正启动（旧队列已停、StartRun 已成功）后调用，用于登记当前流并启动线上缓存计时。
+	onStart func(fetched <-chan struct{})
 }
 
 // Request is one takeover.
@@ -197,14 +201,15 @@ type device struct {
 	touched int // counts what was done to the volume
 	// released is closed when the user spoke a command that Xiao AI keeps: the guard must
 	// stop fighting whatever she plays next.
-	released chan struct{}
-	heard    chan Heard
-	watching bool          // the song is past its guard; what is heard takes effect
-	cut      bool          // paused by a stop, so "play" alone does not bring it back
-	hands    chan struct{} // a button was pressed: what is on is what is wanted
-	seeks    chan seek
-	clips    chan interjection // announcements for the run that is on
-	airing   chan struct{}     // one announcement at a time: holds a token while one plays
+	released   chan struct{}
+	heard      chan Heard
+	watching   bool          // the song is past its guard; what is heard takes effect
+	cut        bool          // paused by a stop, so "play" alone does not bring it back
+	hands      chan struct{} // a button was pressed: what is on is what is wanted
+	seeks      chan seek
+	resumeWait time.Duration
+	clips      chan interjection // announcements for the run that is on
+	airing     chan struct{}     // one announcement at a time: holds a token while one plays
 
 	vol     sync.Mutex // one mute at a time
 	quiets  int        // requests being decided on
@@ -250,10 +255,14 @@ func (e *Engine) Start(ctx context.Context, req Request) (store.TakeoverRun, err
 	d.heard = heard
 	hands, seeks := make(chan struct{}, 1), make(chan seek, 4)
 	d.hands, d.seeks = hands, seeks
+	d.resumeWait = req.Track.ResumeWait
 	clips := make(chan interjection, 4)
 	d.clips, req.clips = clips, clips
 	d.watching, d.cut = false, false
 	e.mu.Unlock()
+	if req.Track.onStart != nil {
+		req.Track.onStart(req.Track.Fetched)
+	}
 
 	own := run // the goroutine's copy; the caller gets the snapshot below
 	go func() {
@@ -312,7 +321,7 @@ func (e *Engine) Release(deviceID string) {
 // Heard is something said to a speaker while our song plays.
 type Heard struct {
 	Control string // pause | resume | next | previous | stop
-	Stop    bool   // asks for silence in other words
+	Stop    bool   // asks for silence in other words; with Control "stop", ends the song and we stop it ourselves
 	Audio   bool   // Xiao AI plays something in reply
 	Answer  int    // characters she says
 	Quiet   bool   // not worth a step of its own
@@ -1228,6 +1237,9 @@ func (e *Engine) recoverOnce(ctx context.Context) {
 		return
 	}
 	for dev, v := range pending {
+		if d, err := e.st.Device(ctx, dev); err == nil && !d.InAccount {
+			continue // not in the account: it cannot be reached. Its volume is put back once it returns
+		}
 		e.recoverVolume(ctx, dev, v)
 	}
 }

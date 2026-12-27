@@ -75,6 +75,7 @@ func newLib(t *testing.T, files map[string][]byte) (*Library, string) {
 }
 
 func TestTagsAndFileNames(t *testing.T) {
+	t.Parallel()
 	m, err := audio.ReadMeta(bytes.NewReader(flac("晴天", "周杰伦", 269)), ".flac", 0)
 	if err != nil || m.Title != "晴天" || m.Artist != "周杰伦" || m.Duration != 269*time.Second || m.Bits != 16 || m.SampleRate != 44100 {
 		t.Fatalf("flac: %+v %v", m, err)
@@ -94,6 +95,7 @@ func TestTagsAndFileNames(t *testing.T) {
 }
 
 func TestCorruptFilesDoNotPanic(t *testing.T) {
+	t.Parallel()
 	good := flac("晴天", "周杰伦", 1)
 	for _, src := range [][]byte{good, id3("a", "b"), []byte("RIFFxxxxWAVEfmt \xff\xff\xff\xff"), []byte("\x00\x00\x00\x08ftyp\xff\xff\xff\xffmoov")} {
 		for n := range len(src) {
@@ -109,6 +111,7 @@ func TestCorruptFilesDoNotPanic(t *testing.T) {
 
 // A labelled cover does not make the plain song ambiguous; two plain versions do.
 func TestAmbiguityIgnoresLabelledVersions(t *testing.T) {
+	t.Parallel()
 	l, _ := newLib(t, map[string][]byte{
 		"A/a.flac": flac("晴天", "周杰伦", 269),
 		"A/b.flac": flac("晴天 (女声治愈版)", "某歌手", 240),
@@ -127,6 +130,7 @@ func TestAmbiguityIgnoresLabelledVersions(t *testing.T) {
 }
 
 func TestScanAndLookup(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, dir := newLib(t, map[string][]byte{
 		"A/晴天.flac":          flac("晴天", "周杰伦", 269),
@@ -181,6 +185,7 @@ func TestScanAndLookup(t *testing.T) {
 // A track of the album with no credit at all does not wipe the album's main artist away:
 // once the album takes an empty credit it can never recover one.
 func TestAlbumKeepsItsArtistOverAnEmptyCredit(t *testing.T) {
+	t.Parallel()
 	x := newIndex([]store.TrackRow{
 		{ID: 1, Title: "晴天", Artist: "周杰伦", Album: "叶惠美", AlbumID: "7", Format: "flac"},
 		{ID: 2, Title: "轨迹", Artist: "", Album: "叶惠美", AlbumID: "7", Format: "flac"},
@@ -199,6 +204,7 @@ func TestAlbumKeepsItsArtistOverAnEmptyCredit(t *testing.T) {
 
 // A search that matches nothing as typed still finds what was meant by one misheard character.
 func TestFindToleratesAMisheardCharacter(t *testing.T) {
+	t.Parallel()
 	l, _ := newLib(t, map[string][]byte{
 		"A/a.flac": flac("乌兰巴托的夜", "洋澜一", 240),
 		"A/b.flac": flac("哭砂", "洋澜一", 250),
@@ -223,6 +229,7 @@ func TestFindToleratesAMisheardCharacter(t *testing.T) {
 }
 
 func TestEmptiedFolderKeepsTracksUntilItStaysEmpty(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, dir := newLib(t, map[string][]byte{"A/晴天.flac": flac("晴天", "周杰伦", 269)})
 	if err := l.Scan(ctx); err != nil || l.Size() != 1 {
@@ -265,6 +272,7 @@ func TestEmptiedFolderKeepsTracksUntilItStaysEmpty(t *testing.T) {
 }
 
 func TestForgetEmptyDropsAtOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, dir := newLib(t, map[string][]byte{"晴天.flac": flac("晴天", "周杰伦", 269)})
 	if err := l.Scan(ctx); err != nil || l.Size() != 1 {
@@ -285,6 +293,7 @@ func TestForgetEmptyDropsAtOnce(t *testing.T) {
 
 // Some tags title a song "歌手 - 歌名": asked for by its name, it is found all the same (#44).
 func TestTitleThatCarriesTheSinger(t *testing.T) {
+	t.Parallel()
 	x := newIndex([]store.TrackRow{
 		{ID: 1, Title: "周杰伦 - 晴天", Artist: "周杰伦", Tagged: true, Format: "mp3"},
 		{ID: 2, Title: "后来 - 刘若英", Artist: "刘若英", Tagged: true, Format: "mp3"},
@@ -348,6 +357,7 @@ func TestTitleThatCarriesTheSinger(t *testing.T) {
 
 // An album lists its songs as their files are numbered, not as they came in (#43).
 func TestAlbumInFileOrder(t *testing.T) {
+	t.Parallel()
 	x := newIndex([]store.TrackRow{
 		{ID: 1, Path: "a/100 晚.mp3", Title: "晚", Album: "A", AlbumID: "1"},
 		{ID: 2, Path: "a/000 早.mp3", Title: "早", Album: "A", AlbumID: "1"},
@@ -379,6 +389,7 @@ func TestAlbumInFileOrder(t *testing.T) {
 
 // An album page may show its songs by their titles (#54): as the catalog orders names.
 func TestByTitle(t *testing.T) {
+	t.Parallel()
 	rows := []store.TrackRow{{Title: "晚风"}, {Title: "Track 10"}, {Title: "安静"}, {Title: "track 9"}, {Title: "春天"}}
 	ByTitle(rows)
 	var got []string
@@ -387,5 +398,110 @@ func TestByTitle(t *testing.T) {
 	}
 	if s := strings.Join(got, "|"); s != "track 9|Track 10|安静|春天|晚风" {
 		t.Fatal(s)
+	}
+}
+
+// 兼容 CD2/rclone 软链挂载目录、软链音频文件与防死循环软链，原生收录 .strm、HLS .m3u8 单曲与普通 .m3u8 歌单。
+func TestScanFollowsSymlinksSTRMAndM3U(t *testing.T) {
+	t.Parallel()
+	extDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(extDir, "云端晴天.flac"), flac("云端晴天", "周杰伦", 240), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// HLS 音频流 .m3u8 应作为单曲收录并累加时长。
+	hlsM3U := "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXTINF:12.0,\nseg0.ts\n#EXTINF:8.0,\nseg1.ts\n#EXT-X-ENDLIST\n"
+	if err := os.WriteFile(filepath.Join(extDir, "张学友 - 吻别.m3u8"), []byte(hlsM3U), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 普通 .m3u8 歌单应自动识别为文件夹歌单（支持相对路径与外部绝对路径后缀匹配）。
+	playlistM3U := "#EXTM3U\n云端晴天.flac\n/vol1/1000/Music/单曲软链.mp3\n"
+	if err := os.WriteFile(filepath.Join(extDir, "我的通勤歌单.m3u8"), []byte(playlistM3U), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 网盘 .strm（双后缀 .flac.strm + 同名 .lrc 歌词），扫描期零联网直接入库。
+	if err := os.WriteFile(filepath.Join(extDir, "林俊杰 - 江南.flac.strm"), []byte("https://example.invalid/stream/jiangnan.flac\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extDir, "林俊杰 - 江南.lrc"), []byte("[00:01.00]风到这里就是粘\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	singleFile := filepath.Join(t.TempDir(), "单曲软链.mp3")
+	if err := os.WriteFile(singleFile, id3("单曲软链", "王菲"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	l, dir := newLib(t, nil)
+	if err := os.Symlink(extDir, filepath.Join(dir, "网盘挂载")); err != nil {
+		t.Skip("symlink not supported:", err)
+	}
+	// 制造软链环，验证不会死循环。
+	_ = os.Symlink(dir, filepath.Join(extDir, "loop"))
+	if err := os.Symlink(singleFile, filepath.Join(dir, "单曲软链.mp3")); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// 4 首曲目：云端晴天.flac + 单曲软链.mp3 + 张学友 - 吻别.m3u8 (HLS) + 林俊杰 - 江南.flac.strm
+	if l.Size() != 4 {
+		t.Fatalf("want 4 tracks, got %d", l.Size())
+	}
+	// 验证 .strm 标题、歌手、格式与双后缀 .lrc 歌词
+	if res := l.Song("江南", "林俊杰", ""); len(res.Matches) != 1 || res.Matches[0].Format != "flac" {
+		t.Fatalf("strm song match = %+v", res.Matches)
+	} else {
+		lrc, err := l.Lyrics(res.Matches[0].Path)
+		if err != nil || !strings.Contains(lrc, "风到这里就是粘") {
+			t.Fatalf("strm sidecar lyrics = %q, %v", lrc, err)
+		}
+	}
+	// 验证 HLS .m3u8 单曲格式与估算时长
+	if res := l.Song("吻别", "张学友", ""); len(res.Matches) != 1 || res.Matches[0].Format != "m3u8" || res.Matches[0].DurationMS != 20000 {
+		t.Fatalf("hls song match = %+v", res.Matches)
+	}
+	// 验证普通 .m3u8 歌单被解析为文件夹歌单且正确匹配 2 首歌
+	pls := l.FilePlaylists()
+	if len(pls) != 1 || pls[0].Name != "我的通勤歌单" || len(pls[0].Tracks) != 2 {
+		t.Fatalf("file playlists = %+v", pls)
+	}
+}
+
+// 验证 FUSE/CD2/网络挂载卷重扫未改动文件时不会调用 os.Open，避免触发网盘限流风控。
+func TestRescanSkipsOpenOnRemoteFS(t *testing.T) {
+	l, _ := newLib(t, map[string][]byte{
+		"CD2/晴天.flac": flac("晴天", "周杰伦", 240),
+		"CD2/红豆.mp3":  id3("红豆", "王菲"),
+	})
+	if err := l.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	origRemote, origOpen := isRemoteFS, openForCheck
+	t.Cleanup(func() {
+		isRemoteFS = origRemote
+		openForCheck = origOpen
+	})
+
+	opens := 0
+	isRemoteFS = func(string) bool { return true }
+	openForCheck = func(p string) error {
+		opens++
+		return origOpen(p)
+	}
+	if err := l.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if opens != 0 {
+		t.Fatalf("remote FS rescan opened %d unchanged files, want 0", opens)
+	}
+	if l.Size() != 2 {
+		t.Fatalf("want 2 tracks kept after remote FS rescan, got %d", l.Size())
+	}
+
+	// 切回本地磁盘模式后，重扫仍应执行 open 权限校验。
+	isRemoteFS = func(string) bool { return false }
+	if err := l.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if opens != 2 {
+		t.Fatalf("local FS rescan opened %d unchanged files, want 2", opens)
 	}
 }

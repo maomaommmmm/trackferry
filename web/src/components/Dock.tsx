@@ -3,7 +3,7 @@ import { api, type Device } from '../api';
 import { HERE } from '../ear';
 import { here, useHere } from '../here';
 import { useStage } from '../outputs';
-import { href, type Page, type Place } from '../nav';
+import { href, scrollBehavior, type Page, type Place } from '../nav';
 import { Cover } from './Cover';
 import { SwitchOutput } from './SwitchOutput';
 import { Jelly } from './jelly';
@@ -53,7 +53,7 @@ function NowBar({ devices, navigate, wide }: { devices: Device[]; navigate: Nav;
       </button>
       {localPlayer() ? <QueueButton bar /> : <SwitchOutput key={d.id} source={d.id} devices={devices} className="nowbar-btn nowbar-switch" />}
       <button type="button" className="nowbar-btn" disabled={busy} onClick={() => press(d.playing ? 'pause' : 'play')} aria-label={d.playing ? '暂停' : '播放'}>{d.waiting ? <span className="spinner spinner-tiny" /> : <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><path d={d.playing ? 'M7 5h3.6v14H7zM13.4 5H17v14h-3.6z' : 'M8 5.2v13.6L19 12z'} /></svg>}</button>
-      <button type="button" className="nowbar-btn nowbar-next" disabled={busy || (d.id === HERE && h.songs.length < 2)} onClick={() => press('next')} aria-label="下一首"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M4 6v12l8-6zM12 6v12l8-6z" /></svg></button>
+      <button type="button" className="nowbar-btn nowbar-next" disabled={busy || (d.id === HERE && h.count < 2)} onClick={() => press('next')} aria-label="下一首"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M4 6v12l8-6zM12 6v12l8-6z" /></svg></button>
       {wide && level !== null && level >= 0 && <Level key={`level:${d.id}`} value={level} onSet={turn} />}
     </div>
   );
@@ -187,7 +187,7 @@ export function Dock({ page, devices, navigate, dot }: { page: Page; devices: De
     if (a) jelly.current!.go(a.offsetLeft, a.offsetWidth);
     else lens.current!.style.opacity = '0';
     if (go) navigate({ page: items[i].page });
-    else if (e.type === 'pointerup' && !g.moved && items[i].page === page) scrollTo({ top: 0, behavior: 'smooth' });
+    else if (e.type === 'pointerup' && !g.moved && items[i].page === page) scrollTo({ top: 0, behavior: scrollBehavior() });
   };
 
   return (
@@ -202,7 +202,7 @@ export function Dock({ page, devices, navigate, dot }: { page: Page; devices: De
               e.preventDefault();
               if (skip.current) { skip.current = false; return; }
               if (folded) { setSmall(false); return; }
-              if (page === t.page) scrollTo({ top: 0, behavior: 'smooth' });
+              if (page === t.page) scrollTo({ top: 0, behavior: scrollBehavior() });
               navigate({ page: t.page });
             }}>
             {t.icon}<span>{t.label}</span>{t.page === 'more' && dot && <i className="dot" aria-label="需要处理" />}

@@ -1,8 +1,9 @@
 package com.trackferry.tv
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -61,7 +62,7 @@ private enum class Route { Home, Away }
  * 在外地址可以直接在电视上加：服务器登记过的直接存下；没登记的在那个网址上配对一次，在家地址照旧。
  */
 @Composable
-internal fun TvConnectionScreen(nas: NasConnection, onBack: () -> Unit, repair: () -> Unit, repairAt: (Server) -> Unit, forget: () -> Unit) {
+internal fun TvConnectionScreen(nas: NasConnection, onBack: () -> Unit, repair: () -> Unit, repairAt: (Server) -> Unit, forget: (deleteKept: Boolean) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val link = nas.link
@@ -78,6 +79,7 @@ internal fun TvConnectionScreen(nas: NasConnection, onBack: () -> Unit, repair: 
     var confirmForget by remember { mutableStateOf(false) }
     /** An address that answers as this server but is not the one it lists: the credentials go there only after a pairing. */
     var unlisted by remember { mutableStateOf<Server?>(null) }
+    val kept = rememberKeptSongs(confirmForget).of(link.server)
     val first = remember { FocusRequester() }
     val field = remember { FocusRequester() }
     val save = remember { FocusRequester() }
@@ -119,7 +121,7 @@ internal fun TvConnectionScreen(nas: NasConnection, onBack: () -> Unit, repair: 
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { /* stays as it was */ }
     }
-    LaunchedEffect(editing) { withFrameNanos {}; runCatching { (if (editing) field else first).requestFocus() } }
+    LaunchedEffect(editing, confirmForget) { withFrameNanos {}; (if (editing) field else first).take() }
     BackHandler(editing || confirmForget) { editing = false; confirmForget = false; unlisted = null; trouble = "" }
 
     fun use(target: Server) {
@@ -169,7 +171,7 @@ internal fun TvConnectionScreen(nas: NasConnection, onBack: () -> Unit, repair: 
         }
     }
 
-    Column(Modifier.fillMaxWidth(.9f).padding(vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+    Column(Modifier.carPage().fillMaxWidth(if (LocalCarFrame.current == null) .9f else 1f).padding(vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             FerryBrand()
             StageNav("返回设置", TvGlyph.Back, onClick = onBack)
@@ -181,13 +183,14 @@ internal fun TvConnectionScreen(nas: NasConnection, onBack: () -> Unit, repair: 
         if (confirmForget) {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("断开「${link.server.name}」？", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
-                Text("这台电视会忘掉它，要再连得重新配对。", color = Muted, fontSize = 16.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TvButton("断开", Modifier.focusRequester(first), onClick = forget)
+                if (kept != null) CarForgetAsk(kept, first, forget) { confirmForget = false }
+                else Text("这台电视会忘掉它，要再连得重新配对。", color = Muted, fontSize = 16.sp)
+                if (kept == null) Row(Modifier.hang(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvButton("断开", Modifier.focusRequester(first)) { forget(false) }
                     TvButton("取消") { confirmForget = false }
                 }
             }
-            LaunchedEffect(Unit) { withFrameNanos {}; runCatching { first.requestFocus() } }
+            LaunchedEffect(kept != null) { withFrameNanos {}; runCatching { first.requestFocus() } }
             return@Column
         }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -199,7 +202,7 @@ internal fun TvConnectionScreen(nas: NasConnection, onBack: () -> Unit, repair: 
                     Text("${shown(unlisted!!.address)} 能连上「${link.server.name}」，但还不是服务器登记的在外地址。为了不把电视的登录凭据交给没核实过的网站，要从这个网址配对一次：电视显示配对码，在网页上输入并验证管理密码。在家地址照旧保留。",
                         color = Muted, fontSize = 16.sp)
                     Text("也可以先在网页「设置 › 连接」里把它填为在外地址，电视会自己同步，不用配对。", color = Muted, fontSize = 15.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.hang(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TvButton("用这个网址配对", Modifier.focusRequester(field), primary = true) { unlisted?.let(repairAt) }
                         TvButton("取消") { unlisted = null; editing = false }
                     }
@@ -207,23 +210,23 @@ internal fun TvConnectionScreen(nas: NasConnection, onBack: () -> Unit, repair: 
                 LaunchedEffect(Unit) { withFrameNanos {}; runCatching { field.requestFocus() } }
             } else if (editing) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TvInput(draft, { draft = it; trouble = "" }, "https://music.example.com", Modifier.focusRequester(field).focusProperties { down = save }, submit = ::saveAway)
+                    TvInput(draft, { draft = it; trouble = "" }, "https://music.example.com", Modifier.focusRequester(field).focusProperties { down = save }, editFirst = true, submit = ::saveAway)
                     Text("填 TrackFerry 网页在外用的那个 https 网址。和服务器登记的在外地址一样就直接保存，不一样要在那个网址上配对一次。", color = Muted, fontSize = 15.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.hang(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TvButton(if (busy) "正在核对…" else "保存", Modifier.focusRequester(save), enabled = !busy && draft.isNotBlank(), primary = true, onClick = ::saveAway)
                         TvButton("取消", enabled = !busy) { editing = false; trouble = "" }
                     }
                 }
             } else {
                 RouteRow("在外", away?.address?.let(::shown), away != null && away.address == link.server.address, reach[Route.Away],
-                    empty = "还没有，按确认添加", enabled = !busy) {
+                    empty = handText("还没有，按确认添加", "还没有，点一下添加"), enabled = !busy) {
                     if (away == null) { draft = ""; editing = true } else use(away)
                 }
             }
         }
         val message = trouble.ifBlank { note }
         if (message.isNotBlank()) Text(message, color = if (trouble.isNotBlank()) Accent else Teal, fontSize = 16.sp)
-        if (!editing) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!editing) Row(Modifier.hang().then(if (LocalCarFrame.current?.slim == true) Modifier.horizontalScroll(rememberScrollState()) else Modifier), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TvButton("检测线路", enabled = !busy) { note = ""; trouble = ""; round++ }
             if (away != null) TvButton("修改在外地址", enabled = !busy) { draft = away.address.toString().trimEnd('/'); editing = true }
             TvButton("重新配对", enabled = !busy, onClick = repair)
@@ -241,8 +244,8 @@ internal fun shown(address: okhttp3.HttpUrl): String {
 @Composable
 internal fun RouteRow(label: String, address: String?, inUse: Boolean, reach: Reach?, empty: String, modifier: Modifier = Modifier,
                      enabled: Boolean = true, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    StageTile(modifier.fillMaxWidth().height(76.dp).onFocusChanged { focused = it.isFocused }, enabled = enabled, onClick = onClick) {
+    val (focused, light) = rememberFocusLight()
+    FerryTile(modifier.fillMaxWidth().height(76.dp).onFocusChanged { light(it.isFocused) }, enabled = enabled, selected = inUse, onClick = onClick) {
         Row(Modifier.fillMaxSize().padding(horizontal = 22.dp), horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(label, Modifier.width(56.dp), color = Ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             FitText(address ?: empty, Modifier.weight(1f), color = if (address == null) Muted else Ink.copy(alpha = .9f), fontSize = 18.sp)
@@ -262,18 +265,5 @@ internal fun RouteRow(label: String, address: String?, inUse: Boolean, reach: Re
                 }
             }
         }
-    }
-}
-
-/** A tick for the option in use: drawn, so it lines up with the text. */
-@Composable
-internal fun Tick(color: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier.size(18.dp)) {
-        val w = size.width
-        val path = androidx.compose.ui.graphics.Path().apply {
-            moveTo(w * .18f, w * .52f); lineTo(w * .42f, w * .74f); lineTo(w * .84f, w * .28f)
-        }
-        drawPath(path, color, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.4.dp.toPx(),
-            cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
     }
 }

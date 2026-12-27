@@ -63,6 +63,7 @@ func (r *writableLibrary) CreatePlaylist(_ context.Context, name string, _ []byt
 }
 
 func TestCollectionsWithTwoLibraries(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	first := &writableLibrary{playlistLibrary: playlistLibrary{kind: library.KindFeiniu}}
@@ -130,6 +131,7 @@ func TestCollectionsWithTwoLibraries(t *testing.T) {
 }
 
 func TestExcludedPlaylistChangesRandomOnly(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	p, err := s.CreateLocal(ctx, "睡前故事")
@@ -168,6 +170,7 @@ func TestExcludedPlaylistChangesRandomOnly(t *testing.T) {
 }
 
 func TestPlaylistResumeAfterNaturalSortAndOldReport(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	p, err := s.CreateLocal(ctx, "睡前故事")
@@ -217,6 +220,7 @@ func TestPlaylistResumeAfterNaturalSortAndOldReport(t *testing.T) {
 }
 
 func TestSavedChartCopyCanBeDeletedWithServerDefaults(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	s.home = HomeServer
@@ -239,6 +243,7 @@ func TestSavedChartCopyCanBeDeletedWithServerDefaults(t *testing.T) {
 // A song shown in a server's playlist comes out of it by its ID there, whatever the lists'
 // home: also when the library shows another source's copy of it, or none.
 func TestRemoveFromServerPlaylist(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	first := &writableLibrary{playlistLibrary: playlistLibrary{kind: library.KindFeiniu}}
@@ -281,6 +286,7 @@ func (r *deletingLibrary) DeletePlaylist(_ context.Context, id string) error {
 }
 
 func TestDeleteServerPlaylist(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	first := &deletingLibrary{writableLibrary: writableLibrary{playlistLibrary: playlistLibrary{kind: library.KindFeiniu}}}
@@ -317,6 +323,7 @@ func TestDeleteServerPlaylist(t *testing.T) {
 // is first now; once the order changed after the playlist was opened, it must not delete the
 // other server's playlist.
 func TestDeleteBareIDRefusesWhenTwoServersShareIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	s.home = HomeServer
@@ -335,6 +342,7 @@ func TestDeleteBareIDRefusesWhenTwoServersShareIt(t *testing.T) {
 }
 
 func TestListAliases(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	s.Lib.Servers = []library.Server{
@@ -353,5 +361,102 @@ func TestListAliases(t *testing.T) {
 		if got := strings.Join(s.ListAliases(ctx, id), " "); got != want {
 			t.Fatalf("%s: %q, want %q", id, got, want)
 		}
+	}
+}
+
+func TestUnfavoriteClearsLegacyServerAndOnlineEntries(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := service(t, sources{"kuwo": true})
+	emby := &writableLibrary{playlistLibrary: playlistLibrary{kind: library.KindEmby}}
+	s.Lib.Servers = []library.Server{emby}
+	if err := s.St.SetSetting(ctx, library.SettingOrder, "emby"); err != nil {
+		t.Fatal(err)
+	}
+	// 场景 1：旧服务器（Navidrome）留下的本地收藏记录，在断开旧服务器并切到 Emby 后应自动点亮红心且能彻底取消收藏。
+	fav, err := s.St.Favorites(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.St.AddListItems(ctx, fav.ID, []store.ListItem{
+		{Ref: "lib:nd:old-1", Title: "蓝海序曲", Artist: "试唱", DurationMS: 225000},
+		// 同一录音的在线收藏，应一并归为当前曲库曲目并在取消收藏时清除。
+		{Ref: "on:kuwo:same-rec", Title: "蓝海序曲", Artist: "试唱", DurationMS: 226000},
+		// 不同录音（时长相差超过 3 秒）的在线收藏，不得被误删。
+		{Ref: "on:kuwo:live-rec", Title: "蓝海序曲", Artist: "试唱", DurationMS: 260000},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.St.SaveTracks(ctx, 2, []store.TrackRow{
+		{Path: "em:recording", GUID: "recording", Title: "蓝海序曲", Artist: "试唱", DurationMS: 225000},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Lib.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	track, ok := s.Lib.ByPath("em:recording")
+	if !ok {
+		t.Fatal("missing emby track")
+	}
+	if !track.Favorite {
+		t.Fatal("expected legacy local favorite to mark migrated track after Load")
+	}
+	if locs := s.FavoriteLocations(ctx, Song{Track: track.ID}); len(locs) != 1 || locs[0].ID != HomeLocal {
+		t.Fatalf("expected local favorite location, got %+v", locs)
+	}
+	entries, _, err := s.FavoritesView(ctx, "")
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("expected 1 library track + 1 distinct live online entry, got %+v %v", entries, err)
+	}
+	if _, err := s.WriteFavorites(ctx, Song{Track: track.ID}, false, nil); err != nil {
+		t.Fatalf("unfavorite failed: %v", err)
+	}
+	if on, err := s.IsFavorite(ctx, Song{Track: track.ID}); err != nil || on {
+		t.Fatalf("track still favorite after unfavorite: %v %v", on, err)
+	}
+	entries, _, err = s.FavoritesView(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Ref != "on:kuwo:live-rec" || entries[0].Track != nil {
+		t.Fatalf("legacy entries remained or live entry lost: %+v", entries)
+	}
+}
+
+func TestRemoteFavoriteShowsLitBeforeScanSync(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := service(t, nil)
+	emby := &writableLibrary{playlistLibrary: playlistLibrary{kind: library.KindEmby}, starred: true}
+	s.Lib.Servers = []library.Server{emby}
+	if err := s.St.SetSetting(ctx, library.SettingOrder, "emby"); err != nil {
+		t.Fatal(err)
+	}
+	// 数据库里该曲目尚未同步收藏标记（Favorite=false），但远端实时接口已返回收藏。
+	if err := s.St.SaveTracks(ctx, 2, []store.TrackRow{
+		{Path: "emby:recording", GUID: "recording", Title: "同一个录音", Artist: "试唱", DurationMS: 180000, Favorite: false},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Lib.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	entries, _, err := s.FavoritesView(ctx, "")
+	if err != nil || len(entries) != 1 || entries[0].Track == nil {
+		t.Fatalf("unexpected favorites: %+v %v", entries, err)
+	}
+	if !entries[0].Track.Favorite {
+		t.Fatal("favorite view track should report favorite=true")
+	}
+	if _, err := s.WriteFavorites(ctx, Song{Track: entries[0].Track.ID}, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if emby.starred {
+		t.Fatal("expected remote favorite cleared")
+	}
+	entries, _, err = s.FavoritesView(ctx, "")
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("expected empty favorites after removal, got %+v %v", entries, err)
 	}
 }

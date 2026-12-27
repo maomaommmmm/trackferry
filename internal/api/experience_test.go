@@ -18,6 +18,7 @@ import (
 )
 
 func TestPhoneSpeakerControlsAcrossModes(t *testing.T) {
+	t.Parallel()
 	server, _, _ := setupClientTestServer(t)
 	speaker := &quietSpeaker{}
 	server.Engine = takeover.New(speaker, server.Store, server.Log, takeover.DefaultTiming)
@@ -49,6 +50,7 @@ func TestPhoneSpeakerControlsAcrossModes(t *testing.T) {
 }
 
 func TestExperienceRoutesAndIdentity(t *testing.T) {
+	t.Parallel()
 	server, script, _ := setupClientTestServer(t)
 	server.Dispatcher = &takeover.Dispatcher{}
 	server.Engine = &takeover.Engine{}
@@ -101,6 +103,16 @@ func TestExperienceRoutesAndIdentity(t *testing.T) {
 		t.Fatal("web mode changed phone")
 	}
 	call("PUT", native, device, local, nil, 200)
+	for _, path := range []string{"/api/library/folders/tree", clientAPI + "/folders/tree"} {
+		call("GET", path, device, "", nil, 200)
+		call("GET", strings.TrimSuffix(path, "tree")+"nonexistent", device, "", nil, 404)
+	}
+	call("GET", "/api/library/folders/tree", "", "", browser, 200)
+	for _, action := range []string{"listening", "random-exclusion"} {
+		if !localRoute("PUT " + clientAPI + "/lists/{id}/" + action) {
+			t.Fatal(action)
+		}
+	}
 	for pattern, role := range server.RegisteredRoutes() {
 		if role == RoutePublic || role == RouteHA || role == RoutePush {
 			continue
@@ -157,6 +169,7 @@ func TestExperienceRoutesAndIdentity(t *testing.T) {
 }
 
 func TestExperienceLockAndLiveRevocation(t *testing.T) {
+	t.Parallel()
 	server, script, _ := setupClientTestServer(t)
 	handler := server.Handler()
 	headers := map[string]string{experienceHeader: "1"}

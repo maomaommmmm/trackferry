@@ -105,7 +105,7 @@ func (s *Server) takeoverTest(w http.ResponseWriter, r *http.Request) {
 		release = h.Release
 	}
 	track := takeover.Track{URL: h.URL, Label: h.Label, Fetched: h.Fetched(), Restarted: h.Restarted(), Release: release, Duration: length,
-		Length: h.Duration, Lost: h.Lost, Resume: takeover.RoutedResumer(h, tr, s.Store, d.DeviceID, s.Stream), Seekable: h.Seekable(), MP3: convertedMP3}
+		Length: h.Duration, Lost: h.Lost, Resume: takeover.RoutedResumer(h, tr, s.Store, d.DeviceID, s.Stream), ResumeWait: h.ResumeWait(), Seekable: h.Seekable(), MP3: convertedMP3}
 	takeover.ApplyTrackRoute(&track, h, d, s.Stream)
 	run, err := s.Engine.Start(r.Context(), takeover.Request{DeviceID: d.DeviceID, Hardware: d.Hardware, Kind: kind, Trace: tr, Song: song, Ended: ended,
 		Track: track})
@@ -119,8 +119,17 @@ func (s *Server) takeoverTest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) takeoverRuns(w http.ResponseWriter, r *http.Request) {
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	runs, err := s.Store.Runs(r.Context(), limit)
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	var runs []store.TakeoverRun
+	var err error
+	if dev := q.Get("device_id"); dev != "" {
+		runs, err = s.Store.DeviceRuns(r.Context(), dev, limit)
+	} else if q.Get("keep_requests") == "1" {
+		runs, err = s.Store.RunsKeepingRequests(r.Context(), limit)
+	} else {
+		runs, err = s.Store.Runs(r.Context(), limit)
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return

@@ -40,6 +40,8 @@ object SourceCatalog {
         "navidrome" to "Navidrome",
         "jellyfin" to "Jellyfin",
         "emby" to "Emby",
+        "link" to "外部音频",
+        "online" to "在线音源",
     )
 
     /** 来源分类的标准展示名称（1:1 对齐 `web/src/route.ts` 的 `originLabels`）。 */
@@ -74,6 +76,16 @@ object SourceCatalog {
         return if (head.equals("name", ignoreCase = true)) "" else head
     }
 
+    /** 一首歌记的来源键：没有在线键的是曲库歌；只知道歌名、还没找到是哪家的写 online，不写成曲库。 */
+    fun sourceKeyOf(onlineKey: String?, source: String? = null): String {
+        val explicit = source?.trim().orEmpty()
+        return when {
+            explicit.isNotEmpty() -> explicit
+            onlineKey.isNullOrBlank() -> "library"
+            else -> onlineFrom(onlineKey).ifBlank { "online" }
+        }
+    }
+
     /** 校验后端下发的标准来源分类标识；遵守不透明 ID 契约，不拆解条目键值。 */
     fun resolveOrigin(origin: String?): String? {
         val k = origin?.trim()?.lowercase().orEmpty()
@@ -103,6 +115,16 @@ object SourceCatalog {
         return if (isServer(k)) "我的服务器" else originLabels[k] ?: source?.trim().orEmpty()
     }
 
+    /** 转存从哪几台下：一台写「名字」，几台写「名字」等 N 台，还不知道时写音乐服务器。同网页 `serversSaid`。 */
+    fun serversSaid(snapshot: SourceCatalogState = _state.value): String {
+        val on = snapshot.entries.values.filter { isServer(it.source) && it.enabled && it.label.isNotBlank() }
+        return when (on.size) {
+            0 -> "音乐服务器"
+            1 -> "「${on[0].label}」"
+            else -> "「${on[0].label}」等 ${on.size} 台"
+        }
+    }
+
     /** 优先展示上游来源分类名称（如 QQ 音乐、汽水音乐），否则回退为音源或服务器名称。 */
     fun sourceDisplayName(
         source: String?,
@@ -110,6 +132,7 @@ object SourceCatalog {
         snapshot: SourceCatalogState = _state.value,
     ): String {
         val key = source?.trim().orEmpty()
+        if (key == "link" || key == "online") return resolveOrigin(origin)?.let { originLabels[it] } ?: stopLabel(key, snapshot)
         (TfCoreBridge.clientPolicy("source") {
             put("source", key)
             put("origin", origin)

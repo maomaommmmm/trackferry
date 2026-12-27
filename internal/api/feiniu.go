@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"trackferry/internal/audio"
 	"trackferry/internal/feiniu"
 	"trackferry/internal/library"
 	"trackferry/internal/lists"
@@ -231,8 +232,32 @@ func (s *Server) localCover(w http.ResponseWriter, r *http.Request, id string) {
 	w.Write(b)
 }
 
-func (s *Server) libraryShelf(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, s.Library.Shelf())
+// libraryShelf 是曲库页随手翻到的专辑、歌手和歌。带 seed 时，歌取这一轮里从 from 起的 12 首：
+// 和播放会话的 shelf 来源是同一轮，点哪首都能沿着往下放。
+func (s *Server) libraryShelf(w http.ResponseWriter, r *http.Request) {
+	out := struct {
+		library.Shelf
+		Round int `json:"round,omitempty"` // 这一轮一共几首
+	}{Shelf: s.Library.Shelf()}
+	if v := r.URL.Query().Get("seed"); v != "" {
+		seed, err := strconv.ParseUint(v, 10, 64)
+		from, ok := queryInt(r, "from", 0)
+		if err != nil || !ok {
+			writeError(w, http.StatusBadRequest, "bad_seed", "没说是随手翻到的哪一轮")
+			return
+		}
+		ids, view := s.Library.Round(seed), s.Library.Snapshot()
+		out.Round, out.Picks = len(ids), []store.TrackRow{}
+		for _, id := range ids[min(from, len(ids)):] {
+			if t, ok := view.Track(id); ok {
+				out.Picks = append(out.Picks, t)
+			}
+			if len(out.Picks) == 12 {
+				break
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) libraryAlbum(w http.ResponseWriter, r *http.Request) {
@@ -257,11 +282,17 @@ func (s *Server) libraryAlbum(w http.ResponseWriter, r *http.Request) {
 	if byTitle {
 		library.ByTitle(ts)
 	}
-	writeJSON(w, http.StatusOK, out)
+	es := make([]lists.Entry, len(ts))
+	for i := range ts {
+		es[i] = lists.Entry{State: lists.StateLibrary, Track: &ts[i]}
+	}
+	out["about"] = s.listAbout(r.Context(), lists.List{ID: lists.AlbumKey(a.ID)}, es, nil)
+	writeListJSON(w, r, len(ts), out)
 }
 
 func (s *Server) libraryArtist(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"tracks": s.Library.ArtistTracks(r.URL.Query().Get("name"), math.MaxInt)})
+	ts := s.Library.ArtistTracks(r.URL.Query().Get("name"), math.MaxInt)
+	writeListJSON(w, r, len(ts), map[string]any{"tracks": ts})
 }
 
 func (s *Server) libraryLyrics(w http.ResponseWriter, r *http.Request) {
@@ -277,17 +308,12 @@ func (s *Server) lyrics(w http.ResponseWriter, r *http.Request, includeTrack boo
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	text, err := s.trackLyrics(ctx, t)
+	text, from, origin, choiceID, err := s.resolveTrackLyrics(ctx, t)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "no_lyrics", "歌词暂时读不到")
 		return
 	}
-	from := ""
-	if strings.TrimSpace(text) == "" && s.Fill != nil {
-		// The song has none of its own: what a platform has for the same song.
-		text, from = s.Fill.Lyrics(ctx, t)
-	}
-	out := map[string]any{"lyrics": text, "offset_ms": s.offset(r, id), "from": from}
+	out := map[string]any{"lyrics": text, "offset_ms": s.offset(r, id), "from": from, "origin": origin, "choice": choiceID}
 	if includeTrack {
 		out["track"] = t
 	}
@@ -295,10 +321,11 @@ func (s *Server) lyrics(w http.ResponseWriter, r *http.Request, includeTrack boo
 }
 
 func (s *Server) trackLyrics(ctx context.Context, t store.TrackRow) (string, error) {
-	if text, ok, err := s.Library.RemoteLyrics(ctx, t); ok {
-		return text, err
+	text, remote, err := s.Library.RemoteLyrics(ctx, t)
+	if !remote {
+		text, err = s.Library.Lyrics(t.Path)
 	}
-	return s.Library.Lyrics(t.Path)
+	return audio.NormalizeLyrics(text), err
 }
 
 const settingOffset = "lyrics.offset."

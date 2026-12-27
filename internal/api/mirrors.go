@@ -39,13 +39,14 @@ func (s *Server) writeListDetail(w http.ResponseWriter, r *http.Request, include
 		"random_excluded": s.Lists.RandomExcluded(ctx, l.ID),
 		"can_manage":      dl.CanManage,
 		"managers":        dl.Managers,
+		"about":           s.listAbout(ctx, l, es, dl.Managers),
 	}
 	if includeProgress {
 		detail["total"] = len(es)
 		detail["listening"] = s.Lists.PlaylistListening(ctx, l.ID)
 		detail["resume"] = s.Lists.ResumePlaylist(ctx, l.ID, es)
 	}
-	writeJSON(w, http.StatusOK, detail)
+	writeListJSON(w, r, len(es), detail)
 }
 
 func (s *Server) listOf(ctx context.Context, w http.ResponseWriter, id string) (lists.List, []lists.Entry, bool) {

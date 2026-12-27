@@ -11,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"trackferry/internal/stream"
+	"trackferry/internal/subsonic"
 )
 
 const secret = "s3cret-pass"
@@ -58,7 +61,18 @@ func fakeNavidrome(t *testing.T, starred *[]string) *httptest.Server {
 	}))
 }
 
+func TestSkippedSongsWithoutIDKeepPath(t *testing.T) {
+	t.Parallel()
+	const path = "专辑/歌曲.flac"
+	nd := new(Navidrome).row(subsonic.Song{Title: "歌曲", Path: path, Suffix: "flac"})
+	jf := new(Jellyfin).row(item{Name: "歌曲", Path: path})
+	if nd.Skip == "" || nd.FilePath != path || jf.Skip == "" || jf.FilePath != path {
+		t.Fatalf("missing path for deduplication: %+v %+v", nd, jf)
+	}
+}
+
 func TestNavidrome(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var starred []string
 	srv := fakeNavidrome(t, &starred)
@@ -90,7 +104,7 @@ func TestNavidrome(t *testing.T) {
 	if a.Path != "nd:a" || a.GUID != "a" || a.Format != "flac" || !a.Favorite || a.Cover != "nd:al-al1" || a.AlbumID != "nd:al1" || a.DurationMS != 269000 || a.AddedMS == 0 {
 		t.Fatalf("row: %+v", a)
 	}
-	if rows[1].Skip != "format" || rows[2].Skip != "" {
+	if rows[1].Skip != "format" || rows[1].GUID == "" || rows[2].Skip != "" {
 		t.Fatalf("skips: %+v", rows)
 	}
 
@@ -115,6 +129,7 @@ func TestNavidrome(t *testing.T) {
 }
 
 func TestNavidromeWrongPassword(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Wrong username or password"}}}`)
 	}))
@@ -207,6 +222,7 @@ func (f *fakeJellyfin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestJellyfin(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := &fakeJellyfin{}
 	srv := httptest.NewServer(f)
@@ -232,7 +248,7 @@ func TestJellyfin(t *testing.T) {
 	if a.Path != "jf:s1" || a.Format != "flac" || a.SampleRate != 96000 || a.Bits != 24 || !a.Favorite || a.Cover != "jf:al1" || a.DurationMS != 269000 || a.Artist != "周杰伦" {
 		t.Fatalf("row: %+v", a)
 	}
-	if rows[1].Track.Format != "alac" || rows[2].Skip != "dts" {
+	if rows[1].Track.Format != "alac" || rows[2].Skip != "dts" || rows[2].GUID == "" {
 		t.Fatalf("rows: %+v", rows)
 	}
 	if err := j.Favorite(ctx, "s1", false); err != nil {
@@ -252,6 +268,7 @@ func TestJellyfin(t *testing.T) {
 }
 
 func TestEmby(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := &fakeJellyfin{emby: true}
 	srv := httptest.NewServer(f)
@@ -261,7 +278,7 @@ func TestEmby(t *testing.T) {
 		t.Fatalf("%+v", rep)
 	}
 	rows, _, err := e.Rows(ctx, 1, 200)
-	if err != nil || len(rows) != 3 || rows[0].Track.Path != "em:s1" {
+	if err != nil || len(rows) != 3 || rows[0].Track.Path != "em:s1" || rows[2].GUID == "" {
 		t.Fatal(err, rows)
 	}
 	if err := e.Favorite(ctx, "s1", false); err != nil {
@@ -279,6 +296,7 @@ func TestEmby(t *testing.T) {
 }
 
 func TestJellyfinKey(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := &fakeJellyfin{}
 	srv := httptest.NewServer(f)
@@ -311,5 +329,54 @@ func TestJellyfinKey(t *testing.T) {
 	f.solo = true
 	if rep := j.LoginKey(ctx, srv.URL, "", "key999"); !rep.OK || rep.View.User != "me" {
 		t.Fatalf("the one enabled user: %+v", rep)
+	}
+}
+
+// The servers' 416 tells the player that the song ends there. Other refusals stay errors.
+func TestServersTellWhereTheSongEnds(t *testing.T) {
+	t.Parallel()
+	code := http.StatusRequestedRangeNotSatisfiable
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Content-Range", "bytes */980")
+		w.WriteHeader(code)
+		io.WriteString(w, "not satisfiable")
+	}))
+	defer srv.Close()
+	a := &Account{URL: srv.URL, User: "me", Token: "fake"}
+	for name, open := range map[string]stream.Opener{
+		"Navidrome": func(ctx context.Context, rng string) (*http.Response, error) {
+			return (&Navidrome{base: base{acct: a}, http: srv.Client()}).Open(ctx, "a", rng)
+		},
+		"Jellyfin": func(ctx context.Context, rng string) (*http.Response, error) {
+			return (&Jellyfin{base: base{acct: a}, http: srv.Client()}).Open(ctx, "a", rng)
+		},
+		"Emby": func(ctx context.Context, rng string) (*http.Response, error) {
+			return (&Jellyfin{base: base{acct: a}, emby: true, http: srv.Client()}).Open(ctx, "a", rng)
+		},
+	} {
+		code = http.StatusRequestedRangeNotSatisfiable
+		s := stream.New("", t.TempDir())
+		s.RemotePrefixes = []string{"srv/"}
+		s.Remote = func(string) (stream.Opener, string) { return open, ".mp3" }
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("Range", "bytes=980-")
+		if err := s.SongHere(w, r, "srv/a.mp3", "x", false); err != nil {
+			t.Fatal(name, err)
+		}
+		if w.Code != code || w.Header().Get("Content-Range") != "bytes */980" || w.Body.Len() != 0 {
+			t.Errorf("%s: the player got %d %q %q", name, w.Code, w.Header().Get("Content-Range"), w.Body)
+		}
+		for _, rng := range []string{"", "bytes=0-"} {
+			if _, err := open(t.Context(), rng); err != ErrRefused {
+				t.Errorf("%s: 416 to a whole song (%q): %v", name, rng, err)
+			}
+		}
+		for _, code = range []int{http.StatusUnauthorized, http.StatusServiceUnavailable} {
+			if _, err := open(t.Context(), "bytes=980-"); err != ErrRefused {
+				t.Errorf("%s: %d: %v", name, code, err)
+			}
+		}
 	}
 }

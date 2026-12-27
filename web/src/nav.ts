@@ -5,7 +5,7 @@ export type CatalogKind = 'artists' | 'albums' | 'tracks';
 export type CatalogSort = 'name' | 'tracks' | 'added';
 export interface Place {
   page: Page;
-  kind?: 'album' | 'artist' | CatalogKind | 'playlist' | 'favorites' | 'playlists' | 'missing';
+  kind?: 'album' | 'artist' | CatalogKind | 'playlist' | 'favorites' | 'playlists' | 'missing' | 'folders' | 'folder';
   id?: string;
   catalogPage?: number;
   sort?: CatalogSort;
@@ -41,10 +41,10 @@ export function readPlace(): Place | null {
     const at = [kind, rest[0]].filter((x) => x && /^[a-z0-9]+$/.test(x)).join('/');
     return at ? { page, id: at } : { page };
   }
-  if (page === 'library' && (kind === 'album' || kind === 'artist' || kind === 'playlist') && rest.length) {
+  if (page === 'library' && (kind === 'album' || kind === 'artist' || kind === 'playlist' || kind === 'folder') && rest.length) {
     try { return { page, kind, id: decodeURIComponent(rest.join('/')) }; } catch { return { page }; }
   }
-  if (page === 'library' && (kind === 'missing' || kind === 'favorites' || kind === 'playlists')) return { page, kind };
+  if (page === 'library' && (kind === 'missing' || kind === 'favorites' || kind === 'playlists' || kind === 'folders')) return { page, kind };
   if (page === 'tv' && /^[a-f0-9]{32}$/.test(kind ?? '')) return { page: 'home', id: kind };
   if (page === 'flow' && /^r?\d+$/.test(kind ?? '')) return { page, id: kind };
   return { page };
@@ -61,6 +61,10 @@ export function href(p: Place) {
     return `#/library/${p.kind}${query.size ? `?${query}` : ''}`;
   }
   return `#/${p.page}${p.kind ? `/${p.kind}${p.id ? `/${encodeURIComponent(p.id)}` : ''}` : ''}`;
+}
+
+export function scrollBehavior(): ScrollBehavior {
+  return matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
 }
 
 type VT = Document & { startViewTransition?: (f: () => void) => { finished: Promise<void>; ready: Promise<void>; updateCallbackDone: Promise<void> } };

@@ -21,10 +21,14 @@ val key = Properties().apply { if (keyFile.isFile) keyFile.inputStream().use(::l
 android {
     namespace = "com.trackferry.tv"
     compileSdk = 36
+    // 整页测试要用到图标和歌单默认图
+    testOptions.unitTests.isIncludeAndroidResources = true
     testOptions.unitTests.all {
         val fixtures = rootProject.file("../native-core/testdata/lyrics.tsv")
         it.systemProperty("trackferry.lyrics.fixtures", fixtures.absolutePath)
         it.inputs.file(fixtures)
+        it.inputs.file(fixtures.resolveSibling("lyrics_normalized.tsv"))
+        it.inputs.file(fixtures.resolveSibling("lyrics_progress.tsv"))
     }
 
     defaultConfig {
@@ -78,6 +82,7 @@ androidComponents {
 }
 
 dependencies {
+    implementation("com.google.code.gson:gson:2.11.0")
     implementation(platform("androidx.compose:compose-bom:2025.12.00"))
     implementation("androidx.activity:activity-compose:1.12.2")
     implementation("androidx.compose.foundation:foundation")
@@ -88,4 +93,6 @@ dependencies {
     implementation("androidx.media3:media3-datasource-okhttp:1.9.4")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.1")
 }

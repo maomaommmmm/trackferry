@@ -1,13 +1,8 @@
 package com.trackferry.tv
 
+import androidx.compose.runtime.DisposableEffect
 import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.StartOffset
-import androidx.compose.animation.core.StartOffsetType
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -28,7 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -38,15 +33,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.ClickableSurfaceDefaults
-import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -57,7 +49,6 @@ internal val Muted = Color(0xFFB7BFBE)
 internal val Accent = Color(0xFFFFC4A1)
 internal val Teal = Color(0xFF9DD5D6)
 internal val Backdrop = Color(0xFF10181D)
-internal val Glass = Color.White.copy(alpha = .09f)
 
 internal val CurrentTrackInk = Color(0xFFF4C95D)
 
@@ -72,10 +63,7 @@ internal fun TrackTitle(title: String, current: Boolean, playing: Boolean, size:
 
 @Composable
 private fun TrackSoundBars() {
-    val animation = rememberInfiniteTransition(label = "current track")
-    val first by animation.animateFloat(.2f, 1f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "first bar")
-    val middle by animation.animateFloat(.2f, 1f, infiniteRepeatable(tween(780), RepeatMode.Reverse), label = "middle bar")
-    val last by animation.animateFloat(.2f, 1f, infiniteRepeatable(tween(940), RepeatMode.Reverse, StartOffset(400, StartOffsetType.FastForward)), label = "last bar")
+    val elapsed = rememberClock(true, indicator = true)
     Canvas(Modifier.size(width = 11.dp, height = 12.dp)) {
         val width = 2.5.dp.toPx()
         fun bar(x: Float, level: Float) {
@@ -83,9 +71,10 @@ private fun TrackSoundBars() {
             drawRect(CurrentTrackInk, Offset(x, size.height - height), Size(width, height))
         }
         val end = size.width - width
-        bar(0f, first)
-        bar(end / 2, middle)
-        bar(end, last)
+        val t = elapsed.floatValue
+        bar(0f, .2f + .8f * reverseTween(t, 1.1f))
+        bar(end / 2, .2f + .8f * reverseTween(t, .78f))
+        bar(end, .2f + .8f * reverseTween(t + .4f, .94f))
     }
 }
 
@@ -100,13 +89,18 @@ private val palettes = listOf(
 )
 private fun palette(seed: String) = palettes[(seed.hashCode() ushr 1) % palettes.size]
 internal fun artTone(seed: String) = palette(seed).water
-private val ArtIO = Dispatchers.IO.limitedParallelism(3)
+private val ArtIO = Dispatchers.IO.limitedParallelism(4)
 
 @Composable
 internal fun rememberArtwork(nas: NasConnection?, id: String, large: Boolean = false): Bitmap? {
-    var cover by remember(nas, id, large) { mutableStateOf<Bitmap?>(null) }
+    var cover by remember(nas, id, large) {
+        mutableStateOf(if (nas != null && id.isNotBlank()) nas.peekArtwork(id, large) else null)
+    }
     LaunchedEffect(nas, id, large) {
         if (nas == null || id.isBlank()) return@LaunchedEffect
+        nas.peekArtwork(id, large)?.let { cover = it; return@LaunchedEffect }
+        // 快速按住方向键滚过的卡片会在 45ms 内离屏取消，避免主线程/IO 被无用解码挤卡
+        kotlinx.coroutines.delay(45)
         try { cover = withContext(ArtIO) { nas.artwork(id, large) } }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { /* The local cover is ready even when the network is not. */ }
@@ -116,16 +110,22 @@ internal fun rememberArtwork(nas: NasConnection?, id: String, large: Boolean = f
 
 /**
  * 一首歌的封面：先用它自己的；没有或取不到，就按歌名、歌手问服务器（和网页同一个答案）。
- * quick 用在列表里：只查服务器已经有的，不让它为一页歌去平台上找。
+ * 先同步查内存缓存，命中时绝不先闪空；quick 用在列表里，不为一页歌跑去在线平台找。
  */
 @Composable
 internal fun rememberSongArt(nas: NasConnection?, id: String, title: String, artist: String, album: String = "",
                              large: Boolean = false, quick: Boolean = true): Bitmap? {
-    var cover by remember(nas, id, title, artist, large) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(nas, id, title, artist, large) {
+    var cover by remember(nas, id, title, artist, large) {
+        mutableStateOf(nas?.peekSongArt(id, title, artist, album, large, quick))
+    }
+    val offline = LocalCarFrame.current != null && carOffline()
+    LaunchedEffect(nas, id, title, artist, large, offline) {
         if (nas == null) return@LaunchedEffect
+        nas.peekSongArt(id, title, artist, album, large, quick)?.let { cover = it; return@LaunchedEffect }
+        if (quick) kotlinx.coroutines.delay(45)
         try {
             cover = withContext(ArtIO) {
+                if (offline) return@withContext CarStore.picture(CarStore.artName(id, title, artist, album), if (large) 600 else 160)
                 (if (id.isNotBlank()) nas.artwork(id, large) else null)
                     ?: nas.findArtwork(title, artist, album, large, quick)
             }
@@ -136,20 +136,22 @@ internal fun rememberSongArt(nas: NasConnection?, id: String, title: String, art
 }
 
 internal fun coverTone(bitmap: Bitmap?, seed: String): Color {
-    if (bitmap == null) return artTone(seed)
-    var r = 0f
-    var g = 0f
-    var b = 0f
-    var weight = 0f
-    for (x in 1..7) for (y in 1..7) {
-        val c = Color(bitmap.getPixel((bitmap.width - 1) * x / 8, (bitmap.height - 1) * y / 8))
-        val w = c.alpha * (.15f + maxOf(c.red, c.green, c.blue) - minOf(c.red, c.green, c.blue))
-        r += c.red * w
-        g += c.green * w
-        b += c.blue * w
-        weight += w
+    val raw = if (bitmap == null) artTone(seed) else {
+        var r = 0f
+        var g = 0f
+        var b = 0f
+        var weight = 0f
+        for (x in 1..7) for (y in 1..7) {
+            val c = Color(bitmap.getPixel((bitmap.width - 1) * x / 8, (bitmap.height - 1) * y / 8))
+            val w = c.alpha * (.15f + maxOf(c.red, c.green, c.blue) - minOf(c.red, c.green, c.blue))
+            r += c.red * w
+            g += c.green * w
+            b += c.blue * w
+            weight += w
+        }
+        if (weight > 0) Color(r / weight, g / weight, b / weight) else artTone(seed)
     }
-    return if (weight > 0) Color(r / weight, g / weight, b / weight) else artTone(seed)
+    return enrichStageTone(raw)
 }
 
 @Composable
@@ -159,22 +161,39 @@ internal fun FerryBrand() {
 
 @Composable
 internal fun TideBackdrop(tone: Color, playback: Boolean = false) {
-    val wash by animateColorAsState(tone, tween(350), label = "cover tone")
-    Canvas(Modifier.fillMaxSize()) {
-        val horizon = size.height * if (playback) .69f else .48f
-        drawRect(Brush.verticalGradient(listOf(lerp(Backdrop, wash, .24f), Backdrop, Color(0xFF0B1014))))
-        val light = Offset(size.width * if (playback) .31f else .76f, horizon)
-        drawRect(Brush.radialGradient(listOf(wash.copy(alpha = .42f), wash.copy(alpha = .10f), Color.Transparent), light, size.width * .6f))
-        if (playback) {
-            drawLine(wash.copy(alpha = .31f), Offset(0f, horizon), Offset(size.width, horizon), 1.dp.toPx())
-            for (i in 1..8) {
-                val y = horizon + size.height * (.012f * i * i / 4)
-                val spread = size.width * (.012f + i * .009f)
-                drawLine(wash.copy(alpha = .16f / i), Offset(light.x - spread, y), Offset(light.x + spread, y), 1.dp.toPx())
+    val rich = remember(tone) { enrichStageTone(tone) }
+    val washState = animateColorAsState(rich, tween(520), label = "cover tone")
+    DisposableEffect(washState) { PageLight.wash = washState; onDispose { } }
+    Box(
+        Modifier.fillMaxSize().drawWithCache {
+            val leftScrim = Brush.horizontalGradient(
+                listOf(StageVoid.copy(alpha = .72f), StageVoid.copy(alpha = .32f), Color.Transparent),
+                endX = size.width * .58f,
+            )
+            val bottomScrim = Brush.verticalGradient(
+                listOf(Color.Transparent, StageVoid.copy(alpha = .36f), StageVoid.copy(alpha = .60f)),
+                startY = size.height * .55f,
+            )
+            if (size.isEmpty()) return@drawWithCache onDrawBehind {}
+            val wash = washState.value
+            val secondary = shiftHue(wash, 36f)
+            val top = Brush.radialGradient(
+                listOf(wash.copy(alpha = .78f), wash.copy(alpha = .34f), Color.Transparent),
+                Offset(size.width * .84f, size.height * .05f), size.width * .88f,
+            )
+            val bottom = Brush.radialGradient(
+                listOf(secondary.copy(alpha = .50f), secondary.copy(alpha = .18f), Color.Transparent),
+                Offset(size.width * .16f, size.height * .96f), size.width * .84f,
+            )
+            onDrawBehind {
+                drawRect(StageVoid)
+                drawRect(top)
+                drawRect(bottom)
+                drawRect(leftScrim)
+                drawRect(bottomScrim)
             }
-        }
-        drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color(0xB5081014)), startY = size.height * .57f))
-    }
+        },
+    )
 }
 
 /** Generative cover used only for catalog entries that have no artwork. */
@@ -230,19 +249,4 @@ internal fun FerryCover(seed: String, bitmap: Bitmap?, modifier: Modifier = Modi
             }
         }
     }
-}
-
-@Composable
-internal fun FerryTile(modifier: Modifier = Modifier, onClick: () -> Unit, enabled: Boolean = true, onLongClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
-    var focus by remember { mutableStateOf(false) }
-    val outline by animateColorAsState(if (focus) Accent else Color.White.copy(alpha = .12f), tween(160), label = "focus outline")
-    val shape = RoundedCornerShape(13.dp)
-    Surface(
-        onClick = onClick, onLongClick = onLongClick, enabled = enabled,
-        modifier = modifier.tapToClick(enabled = enabled, onLongClick = onLongClick, onClick = onClick).onFocusChanged { focus = it.isFocused }
-            .border(2.dp, outline, shape),
-        shape = ClickableSurfaceDefaults.shape(shape),
-        colors = ClickableSurfaceDefaults.colors(containerColor = Glass, focusedContainerColor = Color(0xFF283137), contentColor = Ink, focusedContentColor = Ink),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = 1f),
-    ) { content() }
 }

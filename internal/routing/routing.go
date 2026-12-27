@@ -31,6 +31,7 @@ const (
 // Candidate is one song a layer considered.
 type Candidate struct {
 	Title      string `json:"title"`
+	Also       string `json:"also,omitempty"`
 	Artist     string `json:"artist"`
 	Origin     string `json:"origin,omitempty"`
 	Detail     string `json:"detail,omitempty"`
@@ -69,6 +70,7 @@ type Route struct {
 	List         string   `json:"list,omitempty"` // the list that plays on after it
 	PlaylistID   string   `json:"playlist_id,omitempty"`
 	Ordered      bool     `json:"ordered,omitempty"`
+	Shuffled     bool     `json:"shuffled,omitempty"`
 	PositionMS   int64    `json:"position_ms,omitempty"`
 	Others       []string `json:"others,omitempty"` // other singers of the same title in the library
 	Basis        []Fact   `json:"basis,omitempty"`
@@ -226,7 +228,8 @@ func Readings(in intent.Intent) []online.Reading {
 		}
 	}
 	// No space to split on, and the whole phrase reads as a title: "岛岛的风的轮廓" is 岛岛's
-	// 风的轮廓. Every 的 is tried, the longest singer name first, and the plain title last.
+	// 风的轮廓. Every 的 is tried, the first one first ("汪峰的怒放的生命" is 汪峰's
+	// 怒放的生命), and the plain title last.
 	if len(out) == 1 {
 		rs := []rune(in.Title)
 		var readings []online.Reading
@@ -234,14 +237,21 @@ func Readings(in intent.Intent) []online.Reading {
 			if rs[i] != '的' {
 				continue
 			}
-			artist, title := string(rs[:i]), string(rs[i+1:])
-			if len([]rune(artist)) < 1 || len([]rune(title)) < 1 {
+			artist, title := strings.TrimSpace(string(rs[:i])), strings.TrimSpace(string(rs[i+1:]))
+			if artist == "" || title == "" {
 				continue
 			}
 			readings = append(readings, online.Reading{Title: title, Artist: artist})
 		}
-		slices.Reverse(readings) // longest singer name first
 		out = append(readings, out...)
+	} else if a, t, ok := strings.Cut(in.Title, "的"); ok && strings.Contains(t, "的") {
+		// “Beyond 的真的爱你”带空格先被拆过：第一个“的”前面是歌手，仍先试这一种。
+		if a, t = strings.TrimSpace(a), strings.TrimSpace(t); a != "" && t != "" {
+			first := online.Reading{Title: t, Artist: a}
+			if len(out) == 0 || out[0] != first {
+				out = append([]online.Reading{first}, out...)
+			}
+		}
 	}
 	return out
 }
@@ -286,6 +296,12 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 		if in.Control == intent.ListAlbum {
 			prev, _ := ctx.Value(prevKey{}).(Previous)
 			r.album(ctx, rt, in, prev.Track)
+			tr.Layer("library", rt.Layers[0])
+			return rt
+		}
+		if in.Control == intent.ListFolder {
+			prev, _ := ctx.Value(prevKey{}).(Previous)
+			r.folder(ctx, rt, in, prev.Track)
 			tr.Layer("library", rt.Layers[0])
 			return rt
 		}
@@ -428,7 +444,11 @@ func layer(o online.Outcome) Layer {
 		if d == "" && c.Restricted {
 			d = "要会员"
 		}
-		l.Candidates = append(l.Candidates, Candidate{Title: c.Title, Artist: c.Artist, Origin: c.Origin, Detail: d, DurationMS: c.DurationMS, Cover: onlineCover(c.ID)})
+		cover := c.Cover
+		if cover == "" {
+			cover = onlineCover(c.ID)
+		}
+		l.Candidates = append(l.Candidates, Candidate{Title: c.Title, Also: c.Also, Artist: c.Artist, Origin: c.Origin, Detail: d, DurationMS: c.DurationMS, Cover: cover})
 	}
 	return l
 }
@@ -454,7 +474,8 @@ func opinion(l Layer, rivals []library.Match) Layer {
 func (l Layer) vote(rivals []library.Match) string {
 	for _, c := range l.Candidates {
 		for _, m := range rivals {
-			if names.Norm(c.Title) == names.Norm(m.Title) && names.SameArtist(m.Artist, c.Artist) {
+			sameTitle := names.Norm(c.Title) == names.Norm(m.Title) || (c.Also != "" && names.Norm(c.Also) == names.Norm(m.Title))
+			if sameTitle && names.SameArtist(m.Artist, c.Artist) {
 				return m.Artist
 			}
 		}
@@ -752,7 +773,7 @@ func (r *Router) pick(rt *Route, in intent.Intent) {
 			// the setting for what follows a song picked alone says.
 			if ids := r.Library.RandomIDs(listrules.Follow); len(ids) > 1 {
 				q := shuffled(ids, m.ID)
-				rt.List, rt.queue, rt.order = "随机播放", q, q
+				rt.List, rt.queue, rt.order, rt.Shuffled = "随机播放", q, q, true
 				l.Detail = fmt.Sprintf("从 %d 首里随机，连着放", n)
 				rt.Basis[len(rt.Basis)-1].Text = l.Detail
 			}
@@ -780,7 +801,7 @@ func show(ms []library.Match) []Candidate {
 	out := []Candidate{}
 	for _, m := range ms[:min(6, len(ms))] {
 		c := Candidate{Title: m.Title, Artist: m.Artist, Detail: m.Path, DurationMS: m.DurationMS, Cover: m.Cover}
-		if m.GUID != "" {
+		if m.Remote() {
 			c.Detail = m.Album
 		}
 		out = append(out, c)
@@ -814,4 +835,9 @@ func onlineCover(id string) string {
 		return id
 	}
 	return ""
+}
+
+// SetQueueForTest sets queue and order for tests in other packages.
+func (r *Route) SetQueueForTest(ids []int64) {
+	r.queue, r.order = ids, ids
 }

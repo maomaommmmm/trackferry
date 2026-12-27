@@ -17,6 +17,7 @@ import (
 )
 
 func TestStartOfFindsTheTappedRow(t *testing.T) {
+	t.Parallel()
 	songs := []listSong{
 		{Item: takeover.Item{ID: 7}, Ref: "lib:7"},
 		{Item: takeover.Item{Online: "qq:a"}, Ref: "qq:a"},
@@ -43,6 +44,7 @@ func TestStartOfFindsTheTappedRow(t *testing.T) {
 }
 
 func TestHereListAndResumeStartForAlbum(t *testing.T) {
+	t.Parallel()
 	s, tok := newServer(t)
 	ctx := context.Background()
 	rows := []store.TrackRow{
@@ -88,7 +90,7 @@ func TestHereListAndResumeStartForAlbum(t *testing.T) {
 		t.Fatalf("unexpected hereList resume: %+v", body)
 	}
 
-	_, songs, ok := s.collectSongs(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), "album", "book1", "", nil, "", "")
+	_, songs, ok := s.collectSongs(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), "album", "book1", "", nil, "", "", false)
 	if !ok {
 		t.Fatal("collectSongs failed")
 	}

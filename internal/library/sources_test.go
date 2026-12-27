@@ -10,6 +10,7 @@ import (
 )
 
 func TestSourceSwitches(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, _ := newLib(t, map[string][]byte{"a/甲 - 歌.mp3": id3("歌", "甲")})
 	f := &fakeRemote{songs: nil}
@@ -87,8 +88,15 @@ func TestSourceSwitches(t *testing.T) {
 func TestFolderCheck(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TRACKFERRY_DOCKER", "")
-	if got := FolderCheck(dir, true)(); got != FolderPackaged {
-		t.Fatalf("packaged: %q", got)
+	// 飞牛应用包：未配置路径或默认占位 /music（不存在）时提示 unconfigured；配置了真实目录即放行。
+	if got := FolderCheck("", true)(); got != FolderUnconfigured {
+		t.Fatalf("packaged empty: %q", got)
+	}
+	if got := FolderCheck(dir+"/nope", true)(); got != FolderMissing {
+		t.Fatalf("packaged missing dir: %q", got)
+	}
+	if got := FolderCheck(dir, true)(); got != "" {
+		t.Fatalf("packaged existing dir must be allowed: %q", got)
 	}
 	if !InDocker() {
 		if got := FolderCheck(dir, false)(); got != FolderNotDocker {
@@ -99,14 +107,22 @@ func TestFolderCheck(t *testing.T) {
 	if got := FolderCheck(dir+"/nope", false)(); got != FolderMissing {
 		t.Fatalf("docker, no dir: %q", got)
 	}
-	if got := FolderCheck(dir, true)(); got != FolderPackaged {
-		t.Fatalf("packaged wins: %q", got)
+	if got := FolderCheck(dir, true)(); got != "" {
+		t.Fatalf("packaged existing dir in docker env: %q", got)
 	}
 
 	info := "36 35 98:0 / / rw - overlay overlay rw\n" +
 		"40 36 0:44 /vol1/1000/Music /music ro - ext4 /dev/sda1 ro\n" +
 		"41 36 0:45 /vol2/Live /music2/现场 ro - ext4 /dev/sdb1 ro\n"
-	for path, want := range map[string]bool{"/music": true, "/music/": true, "/music2": true, "/mus": false, "/data": false} {
+	for path, want := range map[string]bool{
+		"/music":                     true,
+		"/music/":                    true,
+		"/music/CloudDrive":          true,
+		"/music/CloudDrive/Lossless": true,
+		"/music2":                    true,
+		"/mus":                       false,
+		"/data":                      false,
+	} {
 		if got := mountedIn(info, path); got != want {
 			t.Errorf("%s: %v", path, got)
 		}
@@ -114,6 +130,7 @@ func TestFolderCheck(t *testing.T) {
 }
 
 func TestFindNamed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, _ := newLib(t, map[string][]byte{"a/甲 - 歌.mp3": id3("歌", "陈奕迅"), "b/乙 - 曲.mp3": id3("曲", "陈绮贞"), "c/丙.mp3": id3("丙", "林俊杰")})
 	if err := l.Scan(ctx); err != nil {
@@ -155,6 +172,7 @@ func (f *fakeServer) Rows(_ context.Context, page, _ int) ([]Row, int, error) {
 }
 
 func TestSwitchServers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, _ := newLib(t, nil)
 	f := &fakeRemote{linked: true}
@@ -223,6 +241,7 @@ func TestSwitchServers(t *testing.T) {
 // A song two sources hold shows once, from the source first in the order; the other copy
 // finds it, and is there to play from.
 func TestTwins(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, _ := newLib(t, nil)
 	f := &fakeRemote{linked: true, total: 2}
@@ -272,7 +291,10 @@ type pagedServer struct {
 	repeat bool // ignores the offset: every page is the first
 }
 
-func (p *pagedServer) Rows(_ context.Context, page, _ int) ([]Row, int, error) {
+func (p *pagedServer) Rows(_ context.Context, page, size int) ([]Row, int, error) {
+	if size != pageSize {
+		return nil, 0, errors.New("unexpected page size for non-feiniu server")
+	}
 	if p.repeat {
 		page = 1
 	}
@@ -288,6 +310,7 @@ func (p *pagedServer) Rows(_ context.Context, page, _ int) ([]Row, int, error) {
 }
 
 func TestUnknownSizePagesToTheEnd(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, _ := newLib(t, nil)
 	nd := &pagedServer{fakeServer: fakeServer{linked: true, titles: []string{"一", "二", "三", "四", "五"}}, per: 2}

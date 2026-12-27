@@ -1,0 +1,101 @@
+/* 批量选歌。按钮、玻璃、颜色都用公用的，这里只写布局和选中状态。 */
+
+/* 「多选」：样子随 .catalog-sort，开着时用强调色 */
+button.batch-toggle { flex: none; border-radius: 22px; transition: background .2s, color .2s; }
+button.batch-toggle[aria-pressed='true'] { background-color: rgb(var(--stone-rgb) / .1); color: var(--stone-hi); }
+button.batch-toggle[aria-pressed='true']:hover { background-color: rgb(var(--stone-rgb) / .15); }
+.album-by .batch-toggle { margin-inline: -8px; }
+.album-by .album-order + .batch-toggle { margin-left: 0; }
+.album-by .album-order:has(+ .batch-toggle) { margin-right: 0; }
+
+/* 勾选时每一格都留在原位：封面和序号不动，勾选圈占「更多」那一格 */
+.tracks.is-selecting li { position: relative; isolation: isolate; cursor: pointer; -webkit-user-select: none; user-select: none; }
+.tracks.is-selecting li::before { content: ''; position: absolute; z-index: -1; inset: 2px -10px; border-radius: 12px; pointer-events: none; transition: background .2s; }
+.tracks.is-selecting li:active::before { background: rgb(var(--ink-rgb) / .08); }
+.tracks.is-selecting li[aria-checked='true']::before { background: rgb(var(--stone-rgb) / .1); }
+.tracks.is-selecting li[aria-checked='true']:active::before { background: rgb(var(--stone-rgb) / .15); }
+.tracks.is-selecting li:hover .track-name b { text-decoration: none; }
+.tracks.is-selecting li:focus-visible { outline-offset: -2px; border-radius: 12px; }
+.tracks.is-selecting .track-lead .play,
+.tracks.is-selecting .track-more { display: none; }
+.tracks.is-selecting .heart { visibility: hidden; }
+.tracks.is-selecting li[aria-checked] .track-no { visibility: visible; }
+.tracks.is-selecting li.on-now[aria-checked='true'] .track-name b { color: var(--stone-hi); }
+@media (hover: hover) {
+  .tracks.is-selecting li:hover::before { background: rgb(var(--ink-rgb) / .08); }
+  .tracks.is-selecting li[aria-checked='true']:hover::before { background: rgb(var(--stone-rgb) / .15); }
+}
+
+.track-check { width: 40px; height: 44px; display: grid; place-items: center; color: var(--ink-on-stone); }
+.track-check::before,
+.track-check svg { grid-area: 1 / 1; }
+.track-check::before { content: ''; width: 24px; height: 24px; border: 1.5px solid var(--ink3); border-radius: 50%; transition: background .2s, border-color .2s; }
+.track-check svg { z-index: 1; opacity: 0; transform: scale(.6); transition: opacity .15s, transform .25s var(--out); }
+[aria-checked='true'] > .track-check::before { border-color: var(--stone); background: var(--stone); }
+[aria-checked='true'] > .track-check svg { opacity: 1; transform: none; }
+
+/* 操作条：和底部播放条（.deskbar .nowbar、手机 .nowbar）同位同形，多选时把它换下来 */
+.batch-bar {
+  position: fixed;
+  z-index: 31;
+  bottom: 18px;
+  left: 50%;
+  width: min(640px, calc(100% - 48px));
+  height: 64px;
+  margin-left: calc(min(640px, 100% - 48px) / -2);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px 0 22px;
+  border-radius: 32px;
+  animation: rise .5s var(--out);
+}
+/* 条上全是字，玻璃下垫一层底色，列表里的歌名不会透上来搅在一起 */
+.batch-bar::after { content: ''; position: absolute; z-index: -1; inset: 0; border-radius: inherit; background: rgb(var(--bg-rgb) / .72); pointer-events: none; }
+.batch-bar strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 520; }
+.batch-bar strong small { margin-left: 8px; font-size: 12px; font-weight: 400; color: var(--ink2); }
+.batch-bar .btn { flex: none; border-radius: 22px; font-size: 14px; white-space: nowrap; }
+.batch-bar .btn-primary { padding: 0 18px; }
+.batch-bar-all { margin-right: auto; }
+.batch-bar-all .num { margin-left: -4px; }
+.shell:has(.batch-bar) .nowbar { visibility: hidden; }
+.shell:has(.batch-bar) .back-top { bottom: 96px; }
+body:has(.batch-bar) .play-state { bottom: 98px; }
+
+/* 写入中收起弹窗时的页脚 */
+.batch-busy { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 18px; border-top: 1px solid var(--line); }
+.batch-busy button { margin-left: auto; }
+
+@media (min-width: 761px) {
+  .shell:has(.is-selecting) { padding-bottom: 96px; }
+  .play-state.batch-progress { bottom: 98px; }
+}
+@media (max-width: 760px) {
+  /* 本机播放没有主外壳的页脚，给操作条上方留出 12px。 */
+  .shell.listen:has(.is-selecting) .content { padding-bottom: calc(var(--dock) + 76px); }
+  /* 触控仍是 44 高，底色只画中间 32 */
+  button.batch-toggle.catalog-sort { padding-inline: 12px; border-block: 6px solid transparent; background-clip: padding-box; }
+  .catalog-tools > button.batch-toggle.catalog-sort { padding-inline: 6px; }
+  .catalog-tools:has(.batch-toggle) { gap: 0; }
+  .batch-toggle svg { display: none; }
+  .catalog-bar:has(.batch-toggle) { column-gap: 0; }
+  .track-check { margin-right: -8px; }
+  .batch-bar { left: 18px; right: 18px; bottom: calc(var(--dock-bottom) - var(--vp-short, 0px) + 70px); width: auto; height: 56px; margin-left: 0; padding: 0 6px 0 16px; border-radius: 28px; }
+  .batch-bar strong { font-size: 14px; }
+  .batch-bar strong small,
+  .batch-bar-all .num,
+  .batch-bar .btn svg { display: none; }
+  .batch-bar .btn { padding: 0 8px; }
+  .batch-bar .btn-primary { padding: 0 16px; }
+  .shell:has(.batch-bar) .back-top { bottom: calc(var(--dock) + 76px); }
+  body:has(.batch-bar) .play-state { bottom: calc(max(env(safe-area-inset-bottom), 12px) + 148px); }
+}
+@media (max-width: 365px) {
+  .batch-bar { gap: 2px; padding-inline: 10px 4px; }
+  .batch-bar .batch-bar-all { min-width: 44px; padding-inline: 4px; }
+  .batch-bar .btn-primary { padding-inline: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .batch-bar { animation: none; }
+  .track-check::before, .track-check svg, .tracks.is-selecting li::before { transition: none; }
+}

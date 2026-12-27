@@ -1,10 +1,12 @@
 package library
 
 import (
+	"iter"
 	"math/rand/v2"
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"trackferry/internal/names"
 	"trackferry/internal/store"
@@ -12,27 +14,42 @@ import (
 
 // index is immutable once built.
 type index struct {
-	rows          []store.TrackRow
-	stored        map[int]store.TrackRow // rows as saved, where the index reads them otherwise
-	loose         map[string][]int       // songs titled "A - B" whose singer nobody names, under both halves
-	byTitle       map[string][]int       // normalised full and plain titles
-	byArtist      map[string][]int
-	byArtistHan   map[string][]int // 高信任中文简称索引（如 "邓紫棋" → G.E.M.邓紫棋），不影响歌手页分组
-	hanClash      map[string]bool  // 中文简称分属几位歌手（"小鱼" → DJ小鱼、MC小鱼）：只说简称时不替人挑
-	byArtistLatin map[string][]int // 低信任拉丁简称索引（如 "gem"、"eric"），仅在受限场景兜底
-	byPath        map[string]int
-	byID          map[int64]int
-	hay           []string // normalised title, artist and album, for Find
-	albums        []Album  // newest first
-	artists       []Artist // most songs first
-	catalog       func() catalog
-	tracks        func() trackOrder
-	covers        map[string]bool            // local cover IDs some song uses
-	twins         map[int64][]store.TrackRow // by the ID of a song shown, its copies in other sources (see twin)
+	feiniu               feiniuCues
+	born                 int64 // tells one built index from another; a copy with other marks keeps it
+	listRoot             string
+	extraScopes          map[string]string // name of each extra folder -> ListRoot of its songs
+	version              int64             // published together with rows, in ascending ID order
+	rows                 []store.TrackRow
+	stored               map[int]store.TrackRow // rows as saved, where the index reads them otherwise
+	loose                map[string][]int       // songs titled "A - B" whose singer nobody names, under both halves
+	byTitle              map[string][]int       // normalised full and plain titles
+	byArtist             map[string][]int
+	byArtistHan          map[string][]int // 高信任中文简称索引（如 "邓紫棋" → G.E.M.邓紫棋），不影响歌手页分组
+	hanClash             map[string]bool  // 中文简称分属几位歌手（"小鱼" → DJ小鱼、MC小鱼）：只说简称时不替人挑
+	byArtistLatin        map[string][]int // 低信任拉丁简称索引（如 "gem"、"eric"），仅在受限场景兜底
+	cuePaths             map[string][]int
+	byPath               map[string]int
+	byID                 map[int64]int
+	hay                  []string // normalised title, artist and album, for Find
+	albums               []Album  // newest first
+	artists              []Artist // most songs first
+	catalog              func() catalog
+	tracks               func() trackOrder
+	folders              func() *folderTree
+	foldersAvailable     bool
+	missingFolderSources []string
+	folderPaths          map[string]string
+	folderSource         func(store.TrackRow) string
+	covers               map[string]bool            // local cover IDs some song uses
+	twins                map[int64][]store.TrackRow // by the ID of a song shown, its copies in other sources (see twin)
+	filePlaylists        []FilePlaylist             // 从音乐文件夹 .m3u8/.m3u 扫描生成的只读歌单
+	filePlaylistByID     map[string]int
 }
 
+var indexes atomic.Int64
+
 func newIndex(rows []store.TrackRow) *index {
-	x := &index{rows: rows, byTitle: map[string][]int{}, byArtist: map[string][]int{},
+	x := &index{born: indexes.Add(1), rows: rows, byTitle: make(map[string][]int, len(rows)), byArtist: map[string][]int{},
 		byArtistHan: map[string][]int{}, byArtistLatin: map[string][]int{},
 		byPath: make(map[string]int, len(rows)), byID: make(map[int64]int, len(rows)), hay: make([]string, len(rows)), covers: map[string]bool{}}
 	// Singers are what tags credit; a file name's guess does not count.
@@ -47,6 +64,10 @@ func newIndex(rows []store.TrackRow) *index {
 			}
 		}
 	}
+	keys := make(map[string]bool, 4)
+	seen := make(map[string]bool, 4)
+	seenHan := make(map[string]bool, 4)
+	seenLatin := make(map[string]bool, 4)
 	for i, t := range rows {
 		if a, b, ok := credited(t, singers); ok {
 			// The singer sits in the title (#44), or a file is named "歌名 - 歌手": show and find it
@@ -63,7 +84,8 @@ func newIndex(rows []store.TrackRow) *index {
 			x.covers[t.Cover] = true
 		}
 		x.hay[i] = names.Norm(t.Title) + "\x00" + names.Norm(t.Artist) + "\x00" + names.Norm(t.Album)
-		keys := map[string]bool{names.Norm(t.Title): true}
+		clear(keys)
+		keys[names.Norm(t.Title)] = true
 		plain, _ := names.SplitTitle(t.Title)
 		keys[names.Norm(plain)] = true
 		if a, b, ok := halves(t); ok {
@@ -85,14 +107,15 @@ func newIndex(rows []store.TrackRow) *index {
 				x.byTitle[k] = append(x.byTitle[k], i)
 			}
 		}
-		seen := map[string]bool{}
+		clear(seen)
 		for _, a := range names.Artists(t.Artist) {
 			if !seen[a] {
 				seen[a] = true
 				x.byArtist[a] = append(x.byArtist[a], i)
 			}
 		}
-		seenHan, seenLatin := map[string]bool{}, map[string]bool{}
+		clear(seenHan)
+		clear(seenLatin)
 		for _, a := range names.ArtistAliases(t.Artist) {
 			switch a.Kind {
 			case names.AliasHan:
@@ -117,6 +140,23 @@ func newIndex(rows []store.TrackRow) *index {
 	x.group()
 	x.catalog = catalogFor(x.albums, x.artists, rows, x.byArtist)
 	x.tracks = trackOrderFor(x.rows)
+	x.withFolders(nil, defaultSourceOf)
+	return x
+}
+
+func (x *index) withFolders(sources []FolderSourceInfo, sourceOf func(store.TrackRow) string) *index {
+	x.folderSource = sourceOf
+	hasPath := func(t store.TrackRow) bool { return sourceOf(t) != "" && x.folderPath(t) != "" }
+	x.foldersAvailable = slices.ContainsFunc(x.rows, hasPath)
+	if !x.foldersAvailable {
+		for _, twins := range x.twins {
+			if slices.ContainsFunc(twins, hasPath) {
+				x.foldersAvailable = true
+				break
+			}
+		}
+	}
+	x.folders = folderTreeFor(x, sources, sourceOf)
 	return x
 }
 
@@ -515,12 +555,17 @@ func (x *index) pick(ids []int) (Match, int) {
 	return Match{TrackRow: x.rows[good[rand.IntN(len(good))]]}, len(ids)
 }
 
+// lasting is a song of 1–12 minutes that every speaker decodes easily.
+func lasting(t store.TrackRow) bool {
+	return (t.DurationMS == 0 || t.DurationMS > 60_000 && t.DurationMS < 720_000) && formatRank(t) < 4
+}
+
 // ordinary keeps ordinary songs, or all if there are none.
 func (x *index) ordinary(ids []int) []int {
 	var good []int
 	for _, i := range ids {
 		t := x.rows[i]
-		if (t.DurationMS == 0 || t.DurationMS > 60_000 && t.DurationMS < 720_000) && names.VersionPenalty(t.Title, "") == 0 && formatRank(t) < 4 {
+		if lasting(t) && names.VersionPenalty(t.Title, "") == 0 {
 			good = append(good, i)
 		}
 	}
@@ -530,17 +575,57 @@ func (x *index) ordinary(ids []int) []int {
 	return good
 }
 
-// Find is the free-text search of the management page.
-func (l *Library) Find(q string, limit int) []Match {
-	l.mu.RLock()
-	x := l.idx
-	l.mu.RUnlock()
-	var terms []string
+// Terms are the words of a search, folded for comparison.
+func Terms(q string) (terms []string) {
 	for _, f := range strings.Fields(q) {
 		if n := names.Norm(f); n != "" {
 			terms = append(terms, n)
 		}
 	}
+	return terms
+}
+
+// Fits reports whether a song's title, singer and album have every one of terms, as Find looks.
+func (v SyncSnapshot) Fits(id int64, terms []string) bool {
+	i, ok := v.x.byID[id]
+	return ok && v.x.fits(i, terms)
+}
+
+func (x *index) fits(i int, terms []string) bool {
+	return !slices.ContainsFunc(terms, func(term string) bool { return !strings.Contains(x.hay[i], term) })
+}
+
+// FindRows goes through every song Find finds, in its order, without its limit.
+func (v SyncSnapshot) FindRows(q string) iter.Seq[store.TrackRow] {
+	return func(yield func(store.TrackRow) bool) {
+		terms, any := Terms(q), false
+		if len(terms) == 0 {
+			return
+		}
+		for i := range v.x.rows {
+			if v.x.fits(i, terms) {
+				if any = true; !yield(v.x.rows[i]) {
+					return
+				}
+			}
+		}
+		if any {
+			return
+		}
+		for _, m := range v.x.nearTerms(strings.Join(terms, "")) {
+			if !yield(m.TrackRow) {
+				return
+			}
+		}
+	}
+}
+
+// Find is the free-text search of the management page.
+func (l *Library) Find(q string, limit int) []Match {
+	l.mu.RLock()
+	x := l.idx
+	l.mu.RUnlock()
+	terms := Terms(q)
 	out := []Match{}
 	if len(terms) == 0 {
 		return out

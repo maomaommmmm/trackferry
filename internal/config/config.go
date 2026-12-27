@@ -21,6 +21,7 @@ type Config struct {
 	FeiniuURL     string `yaml:"feiniu_url"`
 	DataDir       string `yaml:"data_dir"`
 	MusicDir      string `yaml:"music_dir"`
+	MVDir         string `yaml:"mv_dir"`
 	// TakeoverSpeakers are (parts of) the names of speakers that may be taken over; "*" = all.
 	TakeoverSpeakers []string `yaml:"takeover_speakers"`
 	// Legacy carries the removed "devices" list so Load can warn about it. Speakers are
@@ -65,6 +66,7 @@ func (c *Config) fromEnv() {
 	set("TRACKFERRY_URL", &c.PublicBaseURL)
 	set("TRACKFERRY_FEINIU_URL", &c.FeiniuURL)
 	set("TRACKFERRY_MUSIC_DIR", &c.MusicDir)
+	set("TRACKFERRY_MV_DIR", &c.MVDir)
 	set("TRACKFERRY_FFMPEG", &c.FFmpeg)
 	set("TRACKFERRY_HOLIDAY_URL", &c.HolidayURL)
 	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("TRACKFERRY_MP3_CACHE_MB"))); err == nil && n > 0 {
@@ -98,12 +100,18 @@ func (c *Config) fromEnv() {
 	}
 }
 
-// TakeoverAllowed reports whether a speaker of this name may be set to takeover. Speakers
-// are released one by one after they passed the tests at home.
-func (c Config) TakeoverAllowed(name string) bool {
+// TakeoverAllowed reports whether any of the speaker's names is released for takeover.
+// Both the user-facing alias and Xiaomi's stable device name are checked because the alias
+// may be added or changed when the device list is refreshed after a restart.
+func (c Config) TakeoverAllowed(names ...string) bool {
 	for _, n := range c.TakeoverSpeakers {
-		if n == "*" || n != "" && strings.Contains(name, n) {
+		if n == "*" {
 			return true
+		}
+		for _, name := range names {
+			if n != "" && name != "" && strings.Contains(name, n) {
+				return true
+			}
 		}
 	}
 	return false

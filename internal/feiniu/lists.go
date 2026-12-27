@@ -25,8 +25,10 @@ type Playlist struct {
 
 const (
 	listPage = 300
-	listMax  = 6000 // songs read of one list
 )
+
+// ListMax is how many songs are read of one list. One that long may go on.
+const ListMax = 6000
 
 // Playlists lists the account's playlists.
 func (m *Manager) Playlists(ctx context.Context) ([]Playlist, error) {
@@ -163,8 +165,9 @@ func (m *Manager) all(ctx context.Context, path string, q url.Values) ([]Song, e
 		if err != nil {
 			return nil, err
 		}
+		m.recordCues(c, p.List, false)
 		out = append(out, p.List...)
-		if len(p.List) == 0 || len(out) >= p.Total || len(out) >= listMax {
+		if len(p.List) == 0 || len(out) >= p.Total || len(out) >= ListMax {
 			return out, nil
 		}
 	}
@@ -212,4 +215,25 @@ func (m *Manager) PutInPlaylist(ctx context.Context, playlist, guid string, on b
 		m.note(c, err)
 	}
 	return err == nil, err
+}
+
+// AddToPlaylist adds songs to a playlist in order, a chunk per call, without checking what it
+// already holds.
+func (m *Manager) AddToPlaylist(ctx context.Context, playlist string, guids []string) (added int, err error) {
+	c, err := m.client()
+	if err != nil {
+		return 0, err
+	}
+	for chunk := range slices.Chunk(guids, 200) {
+		err = c.call(ctx, http.MethodPost, "/playlist/add-track", nil, map[string]any{"guid": playlist, "trackGUIDs": chunk}, nil)
+		var refused *APIError
+		if !errors.As(err, &refused) {
+			m.note(c, err)
+		}
+		if err != nil {
+			return added, err
+		}
+		added += len(chunk)
+	}
+	return added, nil
 }

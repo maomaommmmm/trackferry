@@ -7,7 +7,7 @@ import org.json.JSONArray
 
 enum class PlayMode(val label: String, val wire: String) {
     Sequential("顺序播放", "order"),
-    Loop("列表循环", "loop"),
+    Loop("顺序循环", "loop"),
     Shuffle("随机播放", "shuffle"),
     RepeatOne("单曲循环", "one"),
 }
@@ -81,6 +81,8 @@ data class Track(
     val restricted: Boolean = false,
     val dead: String = "",
     val note: String = "",
+    /** 外文歌的中文译名，只在搜索结果里显示。 */
+    val also: String = "",
 )
 
 @Immutable
@@ -104,7 +106,16 @@ data class PlayHistoryEntry(
     val isNative: Boolean = false,
     val isFavoriteCmd: Boolean = false,
     val runId: Long = 0L,
-)
+    /** 口令的编号，从曲库推送的没有。 */
+    val commandId: Long = 0L,
+    /** 接管结果：running、confirmed、fetched、dispatched、failed、cancelled，没接管过的是空的。 */
+    val outcome: String = "",
+    /** 找到这首用了多久。 */
+    val foundMs: Long = 0L,
+) {
+    /** 对音箱说的话；推送的没有人说话。 */
+    val said: String get() = if (commandId > 0L) queryText else ""
+}
 
 @Immutable
 data class PairingSession(
@@ -157,6 +168,13 @@ data class Artist(
     val sourceKey: String = "",
     val origin: String = "",
 )
+
+@Immutable
+data class PlaylistSource(val id: String, val name: String, val canCreate: Boolean) {
+    companion object {
+        val Local = PlaylistSource("local", "TrackFerry 本地", true)
+    }
+}
 
 @Immutable
 data class Playlist(
@@ -254,7 +272,23 @@ data class NeteasePlaylist(
     val artwork: ArtworkPalette,
     val entries: List<SyncedPlaylistEntry> = emptyList(),
     val summary: SyncedPlaylistSummary = SyncedPlaylistSummary(),
-)
+) {
+    /** 和曲库歌单排在一起、按同一条路读曲目时用。 */
+    fun asPlaylist() = Playlist(
+        id = id,
+        guid = id,
+        name = name,
+        description = "",
+        trackIds = emptyList(),
+        artwork = artwork,
+        isLocal = false,
+        fromLabel = "网易云",
+        trackCount = trackCount,
+        readOnly = true,
+        coverUrl = coverUrl,
+        canManage = false,
+    )
+}
 
 @Immutable
 data class NeteaseAccountPlaylist(
@@ -297,6 +331,12 @@ data class CommentItem(
     val timestampMs: Long = 0L,
 )
 
+/** 搜索结果里的歌名：原名（译名）。 */
+val Track.titleWithAlso: String get() = if (also.isBlank()) title else "$title（$also）"
+
+/** 只知道歌名、放的时候才按歌名去找的在线歌（键是 name:歌名）。 */
+val Track.byName: Boolean get() = id.removePrefix("online:").startsWith("name:")
+
 @Immutable
 data class ChartItem(
     val rank: Int,
@@ -314,6 +354,8 @@ data class ChartBoard(
     val items: List<ChartItem>,
     val key: String = "",
     val summary: SyncedPlaylistSummary? = null,
+    /** 榜单的来历说明，服务端写好。 */
+    val about: com.trackferry.nativeapp.network.ListAbout? = null,
 )
 
 @Immutable
@@ -386,6 +428,13 @@ data class SandboxSimulationState(
     val routeNotice: String? = null,
 )
 
+/** 同样的内容连续触发也要重新计时。 */
+@Immutable
+class PlaybackNotice(val text: String, val failed: Boolean, val action: Action? = null) {
+    class Action(val label: String, val run: () -> Unit)
+    val durationMs get() = if (failed || action != null) 12_000L else 3_500L
+}
+
 @Immutable
 data class PlaybackSnapshot(
     val queue: List<Track> = emptyList(),
@@ -406,10 +455,12 @@ data class PlaybackSnapshot(
     val pendingSeekStartedAtMs: Long = 0L,
     val isScrubbing: Boolean = false,
     val scrubPreviewMs: Long = 0L,
-    val errorMessage: String? = null,
+    val notice: PlaybackNotice? = null,
     val remoteQueueCount: Int = 0,
     val remoteQueueListName: String = "",
     val remotePhase: String = "",
+    /** 随机时每条在原列表里的序号，跟随队列快照一起保存。 */
+    val originalRanks: List<Int> = emptyList(),
 ) {
     val currentTrack: Track? get() = queue.getOrNull(currentIndex)
     val displayPositionMs: Long
@@ -439,4 +490,18 @@ data class LibrarySnapshot(
     val albumCount: Int? = null,
     val artistCount: Int? = null,
     val catalogRevision: Long = 0,
+    val playlistSources: List<PlaylistSource> = listOf(PlaylistSource.Local),
+    val unavailablePlaylists: List<String> = emptyList(),
+)
+
+/** 热评加载状态（对齐 web/src/components/Comments.tsx 的 useTalkState）。 */
+enum class TalkLoadStatus { Loading, Ready, Empty, Failed }
+
+/** 歌曲热评当前状态：加载中、已就绪或为空（区分服务端关闭和这首歌无热评）。 */
+@Immutable
+data class TalkUiState(
+    val status: TalkLoadStatus = TalkLoadStatus.Empty,
+    val items: List<CommentItem> = emptyList(),
+    val off: Boolean = false,
+    val total: Long = 0L,
 )

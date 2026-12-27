@@ -5,10 +5,12 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"trackferry/internal/live"
 	"trackferry/internal/store"
 	"trackferry/internal/xiaomi"
 )
@@ -82,6 +84,7 @@ func tick(o *Observer, clock *time.Time, d time.Duration) {
 }
 
 func TestDialogueUsesNormalCadenceWithoutBypassingBackoff(t *testing.T) {
+	t.Parallel()
 	o, src, _, clock := setup(t)
 	tick(o, clock, 0)
 	o.DialogueListening = func(id string) bool { return id == "d1" }
@@ -100,6 +103,7 @@ func TestDialogueUsesNormalCadenceWithoutBypassingBackoff(t *testing.T) {
 }
 
 func TestBaselineSkipsExistingThenRecordsNewMusicOnly(t *testing.T) {
+	t.Parallel()
 	o, src, st, clock := setup(t)
 	base := clock.UnixMilli()
 	src.set([]xiaomi.Record{{RequestID: "old", Time: base - 60_000, Query: "播放晴天"}}, nil)
@@ -129,6 +133,7 @@ func TestBaselineSkipsExistingThenRecordsNewMusicOnly(t *testing.T) {
 }
 
 func TestFailedReadDoesNotSetBaseline(t *testing.T) {
+	t.Parallel()
 	o, src, st, clock := setup(t)
 	base := clock.UnixMilli()
 	src.set(nil, &xiaomi.Error{Kind: xiaomi.KindNetwork, Detail: "down"})
@@ -146,6 +151,7 @@ func TestFailedReadDoesNotSetBaseline(t *testing.T) {
 }
 
 func TestPausedWithoutLoginAndReenableResetsWatermark(t *testing.T) {
+	t.Parallel()
 	o, src, st, clock := setup(t)
 	src.mu.Lock()
 	src.status = xiaomi.AccountStatus{Linked: true, RelinkRequired: true}
@@ -163,6 +169,7 @@ func TestPausedWithoutLoginAndReenableResetsWatermark(t *testing.T) {
 }
 
 func TestStaleRecordFlagged(t *testing.T) {
+	t.Parallel()
 	o, src, st, clock := setup(t)
 	base := clock.UnixMilli()
 	src.set([]xiaomi.Record{}, nil)
@@ -176,6 +183,7 @@ func TestStaleRecordFlagged(t *testing.T) {
 }
 
 func TestSleepWindowAndSwitchOffStopReads(t *testing.T) {
+	t.Parallel()
 	o, src, _, clock := setup(t)
 	p := DefaultPrefs()
 	p.Sleep, p.SleepFrom, p.SleepTo = true, "23:00", "07:00"
@@ -199,6 +207,7 @@ func TestSleepWindowAndSwitchOffStopReads(t *testing.T) {
 }
 
 func TestPrefsCheck(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		edit func(*Prefs)
 		ok   bool
@@ -221,6 +230,7 @@ func TestPrefsCheck(t *testing.T) {
 }
 
 func TestQuietSpeakerIsReadSlowerUntilItHearsSomething(t *testing.T) {
+	t.Parallel()
 	o, src, _, clock := setup(t)
 	o.Apply(DefaultPrefs())
 	base := clock.UnixMilli()
@@ -242,6 +252,7 @@ func TestQuietSpeakerIsReadSlowerUntilItHearsSomething(t *testing.T) {
 }
 
 func TestQuietMinutesAreTheListeners(t *testing.T) {
+	t.Parallel()
 	o, _, _, clock := setup(t)
 	p := DefaultPrefs()
 	p.QuietMin = 3
@@ -258,6 +269,7 @@ func TestQuietMinutesAreTheListeners(t *testing.T) {
 }
 
 func TestRefusalPausesTheWholeAccount(t *testing.T) {
+	t.Parallel()
 	o, src, st, clock := setup(t)
 	if _, err := st.SetDeviceMode(context.Background(), "d2", store.ModeObserve); err != nil {
 		t.Fatal(err)
@@ -278,6 +290,7 @@ func TestRefusalPausesTheWholeAccount(t *testing.T) {
 }
 
 func TestOneRefusalIsNotALimit(t *testing.T) {
+	t.Parallel()
 	o, src, _, clock := setup(t)
 	tick(o, clock, 0)
 	src.set(nil, &xiaomi.Error{Kind: xiaomi.KindUpstream, Detail: "code 999"})
@@ -296,6 +309,7 @@ func TestOneRefusalIsNotALimit(t *testing.T) {
 // Code 999 is Xiaomi's own fault, about once in a thousand reads at any rate: it is read again
 // at once, the account is not held back, and a speaker shows an error only when it goes on.
 func TestCode999IsReadAgainAtOnce(t *testing.T) {
+	t.Parallel()
 	o, src, _, clock := setup(t)
 	tick(o, clock, 0)
 	calls := src.calls
@@ -321,8 +335,35 @@ func TestCode999IsReadAgainAtOnce(t *testing.T) {
 	}
 }
 
+func TestSpeakerOutOfTheAccountIsNotRead(t *testing.T) {
+	t.Parallel()
+	o, src, st, clock := setup(t)
+	ctx := t.Context()
+	o.Live = live.New()
+	o.Tick(ctx)
+	o.wg.Wait()
+	if src.callsDev["d1"] != 1 || len(o.Status().Devices) != 1 {
+		t.Fatalf("%v %v", src.callsDev, o.Status())
+	}
+	if _, err := st.SyncDevices(ctx, []store.DiscoveredDevice{{DeviceID: "d2", Name: "客厅"}}, *clock); err != nil {
+		t.Fatal(err)
+	}
+	*clock = clock.Add(time.Minute)
+	o.Tick(ctx)
+	o.wg.Wait()
+	if src.callsDev["d1"] != 1 || len(o.Status().Devices) != 0 {
+		t.Fatalf("still read: %v %v", src.callsDev, o.Status())
+	}
+	hello, stop := o.Live.Subscribe()
+	defer stop()
+	if m := string(<-hello); strings.Contains(m, `"d1"`) {
+		t.Fatalf("still shown as listening: %s", m)
+	}
+}
+
 // M01 走 ubus 轮询，离线或设备拒收只影响它自己，不能触发全账号冷却连累其他在线音箱。
 func TestM01OfflineDoesNotPauseOtherSpeakers(t *testing.T) {
+	t.Parallel()
 	o, src, st, clock := setup(t)
 	ctx := context.Background()
 	if _, err := st.SyncDevices(ctx, []store.DiscoveredDevice{
