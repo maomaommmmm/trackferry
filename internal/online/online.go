@@ -59,6 +59,7 @@ type Candidate struct {
 	Format     string        `json:"-"`               // the file as kept, when a Shaper says: flac, mp3, alac…
 	File       Tech          `json:"-"`               // and what more the Shaper says of that file, for showing it
 	lyric      string        // where the platform keeps the lyrics, when the search says
+	metadata   *entry        // only for fill results: a replacement with the same name has different IDs
 }
 
 // Stream is a resolved, probed audio address.
@@ -190,6 +191,8 @@ type Service struct {
 	srcs       []*entry
 	sem        chan struct{}
 
+	metadataSem chan struct{} // fills and the lyric picker never occupy playback search slots
+
 	paceMu  sync.Mutex
 	pace    map[string]*pacer
 	offMu   sync.Mutex
@@ -212,7 +215,7 @@ type Service struct {
 
 // New returns a Service over sources in order of preference, all enabled.
 func New(log *slog.Logger, client *http.Client, sources ...Source) *Service {
-	s := &Service{log: log, probe: client, sem: make(chan struct{}, 4)}
+	s := &Service{log: log, probe: client, sem: make(chan struct{}, 4), metadataSem: make(chan struct{}, 4)}
 	for _, x := range sources {
 		s.srcs = append(s.srcs, &entry{src: x, enabled: true, h: Health{Source: x.Name()}})
 	}
