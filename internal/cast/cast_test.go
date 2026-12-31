@@ -224,6 +224,7 @@ type fakeRenderer struct {
 	loaded []Media
 	state  string
 	pos    time.Duration
+	dur    time.Duration   // TrackDuration reported by Status (zero: not reported)
 	fail   map[string]bool // titles that cannot be played
 	down   bool
 	url    string
@@ -256,7 +257,7 @@ func (f *fakeRenderer) Status(context.Context) (Status, error) {
 	if f.down {
 		return Status{}, io.ErrUnexpectedEOF
 	}
-	return Status{State: f.state, Position: f.pos, Volume: 20, URL: f.url}, nil
+	return Status{State: f.state, Position: f.pos, Duration: f.dur, Volume: 20, URL: f.url}, nil
 }
 func (f *fakeRenderer) Close() {}
 func (f *fakeRenderer) titles() []string {
@@ -270,9 +271,9 @@ func (f *fakeRenderer) titles() []string {
 }
 
 func fast(t *testing.T) {
-	old := [3]time.Duration{tickEvery, startFor, commandFor}
-	tickEvery, startFor, commandFor = 20*time.Millisecond, 400*time.Millisecond, 2*time.Second
-	t.Cleanup(func() { tickEvery, startFor, commandFor = old[0], old[1], old[2] })
+	old := [4]time.Duration{tickEvery, startFor, commandFor, endGrace}
+	tickEvery, startFor, commandFor, endGrace = 20*time.Millisecond, 400*time.Millisecond, 2*time.Second, 100*time.Millisecond
+	t.Cleanup(func() { tickEvery, startFor, commandFor, endGrace = old[0], old[1], old[2], old[3] })
 }
 
 func waitFor(t *testing.T, what string, ok func() bool) {
@@ -283,6 +284,41 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 		}
 	}
 	t.Fatalf("waited for %s", what)
+}
+
+// 有的 DLNA 设备（如小度 DuerOS-Render）放完单曲仍报 PLAYING，只把进度停在总时长上，
+// 不会变成 STOPPED。进度到末尾并停住后也要当作放完，接着放下一首。
+func TestPlayerEndsWhenDeviceStaysPlayingAtEnd(t *testing.T) {
+	fast(t)
+	remote := tv.NewRemote()
+	f := &fakeRenderer{state: Stopped, dur: 60 * time.Second}
+	prepare := func(_ context.Context, ref tv.Ref) (Media, error) {
+		return Media{URL: "u/" + ref.Title, Title: ref.Title}, nil
+	}
+	p := newPlayer("dlna-d", "小度", f, remote, prepare, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go p.run(ctx)
+	waitFor(t, "online", func() bool { _, on := remote.State("dlna-d", false); return on })
+
+	items := []tv.Ref{{Online: "kw:1", Title: "一"}, {Online: "kw:2", Title: "二"}}
+	r, err := remote.Submit("dlna-d", tv.Command{Action: "load", Items: items, Index: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "load done", func() bool { return remote.Status("dlna-d", r.ID).State == "done" })
+
+	// 歌播到结尾：设备状态仍是 PLAYING，只有进度到了 TrackDuration
+	f.mu.Lock()
+	f.pos = f.dur
+	f.mu.Unlock()
+	waitFor(t, "自动放下一首", func() bool {
+		pb, _ := remote.State("dlna-d", false)
+		return pb.Index == 1 && pb.Current.Title == "二" && pb.Phase == "playing"
+	})
+	if got := strings.Join(f.titles(), ","); got != "一,二" {
+		t.Fatalf("loaded %s", got)
+	}
 }
 
 func TestPlayerActsAsATV(t *testing.T) {

@@ -24,7 +24,8 @@ var (
 	startFor   = 15 * time.Second // a song must start playing within this
 	statusFor  = 4 * time.Second
 	commandFor = 20 * time.Second
-	lostAfter  = 3 // failed status reads in a row before the device counts as gone
+	endGrace   = 2 * time.Second // a device sitting at the end of a song this long counts as over
+	lostAfter  = 3               // failed status reads in a row before the device counts as gone
 )
 
 type job struct {
@@ -61,9 +62,10 @@ type player struct {
 	last       Status
 	loading    bool
 	loadedAt   time.Time
-	sawPlaying bool // the current song has been heard playing
-	held       bool // paused or stopped on purpose, or another app took the device
-	advancing  bool // an end of song is being handled
+	sawPlaying bool      // the current song has been heard playing
+	atEnd      time.Time // when the progress first reached the end of the song
+	held       bool      // paused or stopped on purpose, or another app took the device
+	advancing  bool      // an end of song is being handled
 	finished   bool
 	away       bool // another app took the device; our song waits at awayAt
 	awayAt     time.Duration
@@ -165,9 +167,24 @@ func (p *player) observe(st Status) {
 		}
 		if st.State == Playing {
 			p.sawPlaying = true
+			// 有的 DLNA 设备（如小度 DuerOS-Render）单曲放完后仍报 PLAYING，只把进度停在总时长上，
+			// 不会变成 STOPPED；进度到末尾后停一小会儿也算放完，队列照常往下走。
+			if st.Duration > 0 && st.Position+time.Second >= st.Duration {
+				if p.atEnd.IsZero() {
+					p.atEnd = time.Now()
+				} else if time.Since(p.atEnd) >= endGrace {
+					p.atEnd = time.Time{}
+					p.end()
+				}
+			} else {
+				p.atEnd = time.Time{}
+			}
+		} else {
+			p.atEnd = time.Time{}
 		}
 		return
 	}
+	p.atEnd = time.Time{}
 	over := st.State == Finished || p.sawPlaying && st.State == Stopped
 	if !over && st.State == Failed {
 		over = true
@@ -178,12 +195,17 @@ func (p *player) observe(st Status) {
 		p.log.Warn("投放　设备一直没开始放，跳到下一首", "设备", p.name)
 	}
 	if over {
-		p.advancing = true
-		select {
-		case p.jobs <- job{auto: true}:
-		default:
-			p.advancing = false
-		}
+		p.end()
+	}
+}
+
+// end asks for the song to be over and the next one to start.
+func (p *player) end() {
+	p.advancing = true
+	select {
+	case p.jobs <- job{auto: true}:
+	default:
+		p.advancing = false
 	}
 }
 
