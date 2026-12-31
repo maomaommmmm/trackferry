@@ -41,6 +41,7 @@ jobs:
           images: ${{ env.IMAGE }}
           tags: |
             type=raw,value=latest
+            type=semver,pattern={{version}}-lx
 
       - name: Build and push
         uses: docker/build-push-action@v6
