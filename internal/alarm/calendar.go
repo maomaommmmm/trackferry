@@ -129,6 +129,17 @@ func (c *Calendar) loadDir(dir string) {
 // errNotYet 表示这一年的放假安排还没公布（来源返回 404）。
 var errNotYet = errors.New("还没公布")
 
+// notPublished 表示来源已经给出了这一年的文件，但 days 还是空的：放假安排尚未公布
+// （holiday-cn 会提前建好下一年的 JSON，公布前 days 为空）。这与返回 404 是同一种情况，
+// 不能当成坏数据。年份对不上或不是 JSON 仍按坏数据处理。
+func notPublished(b []byte, want int) bool {
+	var yf holidayYearFile
+	if json.Unmarshal(b, &yf) != nil {
+		return false
+	}
+	return yf.Year == want && yf.Year >= 2000 && len(yf.Days) == 0
+}
+
 func (c *Calendar) fetch(ctx context.Context, year int) ([]byte, error) {
 	if len(c.Sources) == 0 {
 		return nil, errors.New("没有可用的数据来源")
@@ -187,6 +198,12 @@ func (c *Calendar) Refresh(ctx context.Context) error {
 			var m map[string]holidayDay
 			if m, err = parseYear(b, y); err == nil {
 				err = c.keep(y, b, m)
+			} else if notPublished(b, y) {
+				// 来源已建好这一年的文件，但 days 还是空的：放假安排尚未公布，与 404 同义。
+				if y == now.Year() && !c.HasYear(y) {
+					errs = append(errs, fmt.Errorf("%d 年的放假安排在来源里找不到", y))
+				}
+				continue
 			}
 		}
 		if err != nil {
