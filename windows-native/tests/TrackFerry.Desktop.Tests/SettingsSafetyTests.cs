@@ -12,7 +12,7 @@ using Xunit;
 
 namespace TrackFerry.Desktop.Tests;
 
-public sealed class SettingsSafetyTests
+public sealed partial class SettingsSafetyTests
 {
     [Fact]
     public void ClientAvailabilityDoesNotDependOnFundingProgress()
@@ -52,7 +52,7 @@ public sealed class SettingsSafetyTests
         Assert.Equal("原计划调整", goals[1].Why);
     }
 
-    private sealed class LocalApi : IDisposable
+    internal sealed class LocalApi : IDisposable
     {
         private readonly HttpListener _listener = new();
         public HttpTrackFerryApiClient Client { get; }
@@ -473,9 +473,15 @@ public sealed class SettingsSafetyTests
     {
         Assert.Null(NonMusicWordsState.Merge(null, ["a"]));
         var state = new NonMusicWordsState(["builtin"], ["old"], 200);
-        Assert.Equal(["old", "new"], NonMusicWordsState.Merge(state, ["OLD", "new", "builtin", "NEW"]));
+        Assert.Equal(["old", "new"], NonMusicWordsState.Merge(state, ["OLD", "new", "builtin", "NEW"])!.Custom);
         Assert.Equal(["old"], state.Custom);
-        Assert.Equal(["new"], NonMusicWordsState.Merge(state with { Custom = [] }, ["new"]));
+        Assert.Equal(["new"], NonMusicWordsState.Merge(state with { Custom = [] }, ["new"])!.Custom);
+        var disabled = new NonMusicWordsState(["故事", "睡前"], ["小鹿"], 200, ["故事", "睡前"]);
+        var merged = NonMusicWordsState.Merge(disabled, ["故事", "米小圈"])!;
+        Assert.Equal(["睡前"], merged.Off);
+        Assert.Equal(["小鹿", "米小圈"], merged.Custom);
+        Assert.Equal(3, merged.ActiveCount);
+        Assert.Equal(1, disabled.ActiveCount);
     }
 
     [Theory]
