@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"time"
@@ -51,24 +52,25 @@ type Layer struct {
 
 // Route is a decision.
 type Route struct {
-	Preview  bool   `json:"preview"` // watch-only: nothing was played
-	Decision string `json:"decision"`
-	Reason   string `json:"reason,omitempty"` // why Xiao AI keeps it
-	Source   string `json:"source,omitempty"` // library | kuwo | kugou | migu | netease | subsonic-*
-	Origin   string `json:"origin,omitempty"` // Subsonic 条目的来源分类标识（如 qq、qishui 等）
-	Title    string `json:"title,omitempty"`
-	Artist   string `json:"artist,omitempty"`
-	Path     string `json:"path,omitempty"`
-	TrackID  int64  `json:"track_id,omitempty"`
-	Online   string `json:"online,omitempty"` // key of the online song, to play it again
-	Cover    string `json:"cover,omitempty"`
-	Album    string `json:"album,omitempty"`
+	Preview    bool     `json:"preview"` // watch-only: nothing was played
+	Decision   string   `json:"decision"`
+	Reason     string   `json:"reason,omitempty"` // why Xiao AI keeps it
+	Source     string   `json:"source,omitempty"` // library | kuwo | kugou | migu | netease | subsonic-*
+	Origin     string   `json:"origin,omitempty"` // Subsonic 条目的来源分类标识（如 qq、qishui 等）
+	Title      string   `json:"title,omitempty"`
+	Artist     string   `json:"artist,omitempty"`
+	Path       string   `json:"path,omitempty"`
+	TrackID    int64    `json:"track_id,omitempty"`
+	Online     string   `json:"online,omitempty"` // key of the online song, to play it again
+	Cover      string   `json:"cover,omitempty"`
+	Album      string   `json:"album,omitempty"`
 	// Platform and PlatformName say which platform an online song came from, for the page.
 	Platform     string   `json:"platform,omitempty"`
 	PlatformName string   `json:"platform_name,omitempty"`
 	DurationMS   int64    `json:"duration_ms,omitempty"`
 	List         string   `json:"list,omitempty"` // the list that plays on after it
 	PlaylistID   string   `json:"playlist_id,omitempty"`
+	Folder       bool     `json:"-"` // 省略「文件夹」时也沿用文件夹的队列与续播规则
 	Ordered      bool     `json:"ordered,omitempty"`
 	Shuffled     bool     `json:"shuffled,omitempty"`
 	PositionMS   int64    `json:"position_ms,omitempty"`
@@ -118,6 +120,7 @@ type Router struct {
 	// Openable reports whether a local file can be read right now (nil: assume so).
 	Openable  func(rel string) bool
 	readyCopy func(store.TrackRow) bool
+	pushCheck func(store.TrackRow) error
 	// Missing hears of the songs of a list that cannot play, as the list is played; optional.
 	Missing func(title, artist, list string)
 }
@@ -294,18 +297,6 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 		}
 		return rt
 	case intent.KindList:
-		if in.Control == intent.ListAlbum {
-			prev, _ := ctx.Value(prevKey{}).(Previous)
-			r.album(ctx, rt, in, prev.Track)
-			tr.Layer("library", rt.Layers[0])
-			return rt
-		}
-		if in.Control == intent.ListFolder {
-			prev, _ := ctx.Value(prevKey{}).(Previous)
-			r.folder(ctx, rt, in, prev.Track)
-			tr.Layer("library", rt.Layers[0])
-			return rt
-		}
 		tr.Layer("library", Layer{Name: "library", State: online.StateAsking, Candidates: []Candidate{}})
 		r.list(ctx, rt, in)
 		tr.Layer("library", rt.Layers[0])
@@ -327,6 +318,19 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 			return rt
 		}
 	case intent.KindSong:
+		// 「我想听故事」也可能在点一整套。只扩展关掉的预设，歌手和歌名仍按原话找。
+		if in.Artist == "" && intent.ContainsDisabledPreset(in.Title) {
+			tr.Layer("library", Layer{Name: "library", State: online.StateAsking, Candidates: []Candidate{}})
+			for _, kind := range []string{intent.ListPlaylist, intent.ListFolder, intent.ListAlbum} {
+				candidate := &Route{Decision: Native, Basis: rt.Basis}
+				r.list(ctx, candidate, intent.Intent{Kind: in.Kind, Title: in.Title, Control: kind})
+				if candidate.Decision != Native {
+					*rt = *candidate
+					tr.Layer("library", rt.Layers[0])
+					return rt
+				}
+			}
+		}
 		// A singer the library knows by the name without 版本, and not with it.
 		if a := versionOf(in.Artist); a != "" && !r.knows(in.Artist) && r.knows(a) {
 			in.Artist = a
@@ -651,6 +655,7 @@ func (r *Router) local(ctx context.Context, rt *Route, in intent.Intent, query s
 			return false, nil
 		}
 	}
+	res.Matches = r.outputMatches(res.Matches)
 	l.Candidates = show(res.Matches)
 	if res.Ambiguous {
 		l.State = online.StateAmbiguous
@@ -677,6 +682,7 @@ func (r *Router) near(ctx context.Context, rt *Route, in intent.Intent, query st
 	prefs := r.formatPrefs(ctx)
 	for _, rd := range Readings(in) {
 		res := r.Library.NearWithPrefs(rd.Title, rd.Artist, query, prefs)
+		res.Matches = r.outputMatches(res.Matches)
 		if len(res.Matches) == 0 {
 			continue
 		}
@@ -708,6 +714,7 @@ func (r *Router) misheard(ctx context.Context, in intent.Intent, query string) i
 	prefs := r.formatPrefs(ctx)
 	for i, rd := range Readings(in) {
 		res := r.Library.NearWithPrefs(rd.Title, rd.Artist, query, prefs)
+		res.Matches = r.outputMatches(res.Matches)
 		if len(res.Matches) == 0 {
 			continue
 		}
@@ -739,6 +746,42 @@ func (r Router) WithReadyCopy(ready func(store.TrackRow) bool) *Router {
 	return &r
 }
 
+// ForOutput scopes admission to one resolver. Local playback keeps the
+// original router, including tracks that cannot be sent to a speaker.
+func (r Router) ForOutput(check func(store.TrackRow) error) *Router {
+	r.pushCheck = check
+	return &r
+}
+func (r *Router) RandomTrack(list string) (*Route, bool) {
+	ids := r.Library.DrawIDs(1, false, r.pushCheck)
+	if len(ids) == 0 {
+		return nil, false
+	}
+	return r.Next(ids[0], list)
+}
+
+func (r *Router) PushError(id int64) error {
+	if r == nil || r.Library == nil || r.pushCheck == nil {
+		return nil
+	}
+	return r.Library.Snapshot().PushError(id, r.pushCheck)
+}
+
+func (r *Router) outputMatches(ms []library.Match) []library.Match {
+	if r.pushCheck == nil {
+		return ms
+	}
+	view := r.Library.Snapshot()
+	out := ms[:0]
+	for _, m := range ms {
+		if t, err := view.OutputCopy(m.TrackRow, r.pushCheck); err == nil {
+			m.TrackRow = t
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 func (r *Router) openable(m library.Match) bool {
 	return r.Openable == nil || r.readyCopy != nil && r.readyCopy(m.TrackRow) || r.Openable(m.Path)
 }
@@ -757,42 +800,37 @@ func (r *Router) pick(rt *Route, in intent.Intent) {
 			in.Artist = a
 		}
 	}
-	for range 5 {
-		var m library.Match
-		n := 0
-		if in.Kind == intent.KindArtist {
-			m, n = r.Library.Artist(in.Artist)
-		} else {
-			m, n = r.Library.Random()
-		}
-		if n == 0 {
-			break
-		}
-		if !r.openable(m) {
+	var order, ids []int64
+	if in.Kind == intent.KindArtist {
+		order = r.Library.ArtistForOutput(in.Artist, r.pushCheck)
+		ids = slices.Clone(order)
+		rand.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
+	} else {
+		ids = r.Library.DrawIDs(listrules.Follow, false, r.pushCheck)
+		order = ids
+	}
+	n := len(ids)
+	for i, id := range ids[:min(n, 5)] {
+		m, ok := r.Track(id)
+		if !ok {
 			l.State, l.Detail = online.StateError, "文件暂时读不到"
 			continue
 		}
+		ids[0], ids[i] = id, ids[0]
+		rt.take(m)
 		l.State, l.Detail = online.StateHit, fmt.Sprintf("从 %d 首里随机", n)
 		l.Candidates = show([]library.Match{m})
-		rt.Because("选它", "从 %d 首里随机抽到", n)
-		rt.take(m)
-		if in.Kind == intent.KindRandom {
-			// "Play some music" asks for music, not for one song: random songs follow it, whatever
-			// the setting for what follows a song picked alone says.
-			if ids := r.Library.RandomIDs(listrules.Follow); len(ids) > 1 {
-				q := shuffled(ids, m.ID)
-				rt.List, rt.queue, rt.order, rt.Shuffled = "随机播放", q, q, true
-				l.Detail = fmt.Sprintf("从 %d 首里随机，连着放", n)
-				rt.Basis[len(rt.Basis)-1].Text = l.Detail
+		if n > 1 || r.pushCheck != nil {
+			rt.queue, rt.order = ids, order
+			if in.Kind == intent.KindArtist {
+				rt.List = in.Artist + "的歌"
+				l.Detail = fmt.Sprintf("%s的 %d 首歌，连着放", in.Artist, n)
+			} else {
+				rt.List, rt.Shuffled = "随机播放", true
+				l.Detail += "，连着放"
 			}
 		}
-		if in.Kind == intent.KindArtist {
-			if ids := r.Library.ArtistIDs(in.Artist); len(ids) > 1 {
-				rt.List, rt.queue, rt.order = in.Artist+"的歌", shuffled(ids, m.ID), ids
-				l.Detail = fmt.Sprintf("%s的 %d 首歌，连着放", in.Artist, len(ids))
-				rt.Basis[len(rt.Basis)-1].Text = l.Detail
-			}
-		}
+		rt.Because("选它", "%s", l.Detail)
 		break
 	}
 	if l.State != online.StateHit {
