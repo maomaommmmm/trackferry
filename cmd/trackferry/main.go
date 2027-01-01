@@ -65,7 +65,9 @@ import (
 var (
 	version = "dev"
 	commit  = "unknown"
-	repo    = "madrays/trackferry" // where releases are published
+	// This fork's own releases, not upstream's: its versions are behind ours from 1.6.1 on, so
+	// asking it would always answer that there is nothing new.
+	repo = "workroom2008/trackferry" // where releases are published
 )
 
 func main() {
@@ -539,7 +541,20 @@ func serve() error {
 		netease.SetPreferVIP(false)
 	}
 	go netease.Run(ctx)
-	sources := online.New(log, client, &online.Kuwo{Client: client}, &online.Kugou{Client: client}, &online.Migu{Client: client}, netease)
+	// A server set in the page wins over the environment: it is the one the owner last chose.
+	if f, ok := online.LoadLx(filepath.Join(private, "lx.json")); ok {
+		cfg.Lx = config.LxConfig{URL: f.URL, User: f.User, Password: f.Password}
+	}
+
+	set := []online.Source{&online.Kuwo{Client: client}, &online.Kugou{Client: client}, &online.Migu{Client: client}, netease}
+	if cfg.Lx.Ready() {
+		// The server is usually on this network: its own client may reach it, and follow the
+		// redirect to a platform address while its cache is cold.
+		set = append(set, &online.Lx{BaseURL: cfg.Lx.URL, User: cfg.Lx.User, Password: cfg.Lx.Password,
+			Client: online.ClientForServer(cfg.Lx.URL)})
+		log.Info("洛雪　已配置", "地址", cfg.Lx.URL, "账号", cfg.Lx.User)
+	}
+	sources := online.New(log, client, set...)
 	// Online songs once shown stay playable by their key: across restarts, and long after the search.
 	sources.Remember = func(songs map[string]online.Saved) {
 		rows := make(map[string]string, len(songs))
@@ -651,7 +666,7 @@ func serve() error {
 	}
 	// athome: a song from a music server people added that they did not ask to keep here.
 	athome := func(source string) bool { return sources.Shapes(source) && !servers.Keeps(source) }
-	dispatcher := &takeover.Dispatcher{Live: hub, Name: speakerName, Engine: engine, Store: st, Router: router, Streams: streams, Log: log,
+	dispatcher := &takeover.Dispatcher{Live: hub, Name: speakerName, Engine: engine, Store: st, Router: router, Streams: streams, Log: log, SilentWhenMissing: true,
 		// Lossless songs reach it as MP3 when it is set so, or is a model known to stay silent on
 		// them. What cannot be converted (no ffmpeg, not 飞牛's) is played as it is.
 		MP3: func(id string) bool {
@@ -917,7 +932,7 @@ func serve() error {
 	go atHome.Run(ctx)
 	tvEndpoint := listenTV(cfg.TVListen, private, st, log)
 	options := api.Options{
-		Config: cfg, DeployURL: deployURL, Store: st, Token: token, SetupCodePath: setupCodePath, Packaged: os.Getenv("TRACKFERRY_PACKAGED") != "", AI: voiceAI,
+		Config: cfg, DeployURL: deployURL, Store: st, Token: token, SetupCodePath: setupCodePath, LxFile: filepath.Join(private, "lx.json"), Packaged: os.Getenv("TRACKFERRY_PACKAGED") != "", AI: voiceAI,
 		Build: api.Build{Version: version, Commit: commit}, Boot: boot,
 		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, TranscodeData: mp3Data, TranscodeCache: mp3Cache, SongsAt: songsAt, CacheDisk: cacheDisk, PackageCache: pkgCache, Router: router, Lists: shelf, Subsonic: servers, Acquire: acq, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, LogRing: logRing, Alarms: alarmSvc, Update: checker, Funding: fund, SetupLog: showCode,
 	}
@@ -969,7 +984,14 @@ func serve() error {
 					}
 					cancel()
 				}
-				h, err := streams.ProxyFormat(open, rt.Label(), d, format)
+				// Unprobed audio announces itself by its bytes: a 洛雪 song asked as MP3 is
+				// usually FLAC, and must not be announced as MP3 to the speaker.
+				var h *stream.Handle
+				if rt.Found().Unprobed {
+					h, err = streams.Proxy(open, rt.Label(), d, "")
+				} else {
+					h, err = streams.ProxyFormat(open, rt.Label(), d, format)
+				}
 				if err != nil {
 					return cast.Media{}, err
 				}

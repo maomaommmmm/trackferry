@@ -36,10 +36,23 @@ type Config struct {
 	// MP3CacheMB is no longer used: converted songs count toward the one cache limit set on the
 	// settings page. Read still, so that old files and environments keep working.
 	MP3CacheMB int `yaml:"mp3_cache_mb"`
+	// Lx is a self-hosted 洛雪音乐 server, asked alongside the platforms for what they keep
+	// for members. Empty disables it.
+	Lx LxConfig `yaml:"lx"`
 	// HolidayURL is a further place for the yearly Chinese holiday schedule, tried before the
 	// public mirrors: a GitHub proxy or one's own static copy, with {year} where the year goes.
 	HolidayURL string `yaml:"holiday_url"`
 }
+
+// LxConfig is the Subsonic endpoint of a 洛雪音乐 server.
+type LxConfig struct {
+	URL      string `yaml:"url"` // e.g. http://192.168.1.10:9527/rest
+	User     string `yaml:"user"`
+	Password string `yaml:"password"`
+}
+
+// Ready reports whether the server is configured.
+func (l LxConfig) Ready() bool { return l.URL != "" && l.User != "" }
 
 // fromEnv lets compose.yaml carry the whole configuration.
 func (c *Config) fromEnv() {
@@ -79,6 +92,11 @@ func (c *Config) fromEnv() {
 		c.Cast = false
 	case "on", "true", "1":
 		c.Cast = true
+	}
+	set("TRACKFERRY_LX_URL", &c.Lx.URL)
+	set("TRACKFERRY_LX_USER", &c.Lx.User)
+	if v, ok := os.LookupEnv("TRACKFERRY_LX_PASSWORD"); ok {
+		c.Lx.Password = v
 	}
 }
 

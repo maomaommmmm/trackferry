@@ -202,6 +202,44 @@ func TestCalendarRefreshFromSourcesAndCache(t *testing.T) {
 	}
 }
 
+// 下一年文件已存在但 days 为空（holiday-cn 提前建好下一年的 JSON，还没有放假安排）时
+// 应跟 404 一样当作「还没公布」，不报错；当年数据为空仍要报错。
+func TestCalendarEmptyNextYearIsNotYet(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/2026.json":
+			fmt.Fprint(w, fixture2026)
+		case "/2027.json":
+			fmt.Fprint(w, `{"year":2027,"days":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cal := NewCalendar(t.TempDir())
+	cal.Sources = []string{srv.URL + "/{year}.json"}
+	cal.Now = func() time.Time { return time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC) }
+	if err := cal.Refresh(context.Background()); err != nil {
+		t.Fatalf("下一年尚未公布不应报错：%v", err)
+	}
+	if st := cal.Status(); st.Error != "" {
+		t.Fatalf("状态不应有错误：%+v", st)
+	}
+	if !cal.HasYear(2026) || cal.HasYear(2027) {
+		t.Fatalf("年份 %v", cal.Years())
+	}
+
+	// 当年数据为空仍要报错，不能把当年的缺失当没事
+	cal2 := NewCalendar(t.TempDir())
+	cal2.Sources = []string{srv.URL + "/{year}.json"}
+	cal2.Now = func() time.Time { return time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC) }
+	if err := cal2.Refresh(context.Background()); err == nil {
+		t.Fatal("当年数据为空应报错")
+	}
+}
+
 func TestCalendarRejectsBadData(t *testing.T) {
 	t.Parallel()
 	cal := NewCalendar(t.TempDir())

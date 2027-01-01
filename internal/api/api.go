@@ -69,6 +69,7 @@ type Options struct {
 	Store         *store.Store
 	Token         string // bearer token for scripts
 	SetupCodePath string // file holding the one-time code that authorises the first admin password
+	LxFile        string // where a 洛雪 server set in the page is kept
 	Packaged      bool   // the 飞牛 app package: no shell to read the code with, so the setup page shows it
 	Build         Build
 	Boot          store.Boot
@@ -582,6 +583,9 @@ func (s *Server) Handler() http.Handler {
 		member("GET /api/online/lyrics/candidates", s.onlineLyricsCandidates)
 		member("PUT /api/online/lyrics/choice", s.onlineLyricsChoiceSave)
 		member("POST /api/online/prepared", s.onlinePrepared)
+		admin("PUT /api/sources/order", s.sourceOrder)
+		admin("GET /api/lx", s.lxStatus)
+		admin("PUT /api/lx", s.lxSave)
 		if s.Netease != nil {
 			admin("GET /api/sources/netease/account", s.neteaseAccount)
 			admin("DELETE /api/sources/netease/account", s.neteaseLogout)

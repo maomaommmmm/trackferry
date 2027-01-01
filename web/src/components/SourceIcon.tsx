@@ -1,5 +1,6 @@
 import { useId, type ReactNode } from 'react';
 import type { LayerName } from '../api';
+import lx from '../assets/sources/lx.svg';
 import library from '../assets/brand/fish-mark.webp';
 import feiniu from '../assets/sources/feiniu.jpg';
 import kuwo from '../assets/sources/kuwo.jpg';
@@ -27,6 +28,7 @@ import { useBrand } from '../brand';
 const src: Record<string, string> = {
   library,
   feiniu,
+  lx,
   kuwo,
   kugou,
   migu,
@@ -42,7 +44,8 @@ const src: Record<string, string> = {
 
 type TileSpec = { from: string; to: string; glyph: ReactNode };
 
-// 自有功能标识与矢量品牌色块。
+// The library may be 飞牛音乐 or a music folder, so it has a mark of its own; 飞牛's logo is only for 飞牛 itself.
+// Drawn like the brand icons beside it: a full colour tile with a solid white glyph.
 const tiles: Record<string, TileSpec> = {
   server: {
     from: '#8fdcc0',

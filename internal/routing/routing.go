@@ -51,28 +51,31 @@ type Layer struct {
 
 // Route is a decision.
 type Route struct {
-	Preview    bool     `json:"preview"` // watch-only: nothing was played
-	Decision   string   `json:"decision"`
-	Reason     string   `json:"reason,omitempty"` // why Xiao AI keeps it
-	Source     string   `json:"source,omitempty"` // library | kuwo | kugou | migu | netease | subsonic-*
-	Origin     string   `json:"origin,omitempty"` // Subsonic 条目的来源分类标识（如 qq、qishui 等）
-	Title      string   `json:"title,omitempty"`
-	Artist     string   `json:"artist,omitempty"`
-	Path       string   `json:"path,omitempty"`
-	TrackID    int64    `json:"track_id,omitempty"`
-	Online     string   `json:"online,omitempty"` // key of the online song, to play it again
-	Cover      string   `json:"cover,omitempty"`
-	Album      string   `json:"album,omitempty"`
-	DurationMS int64    `json:"duration_ms,omitempty"`
-	List       string   `json:"list,omitempty"` // the list that plays on after it
-	PlaylistID string   `json:"playlist_id,omitempty"`
-	Ordered    bool     `json:"ordered,omitempty"`
-	Shuffled   bool     `json:"shuffled,omitempty"`
-	PositionMS int64    `json:"position_ms,omitempty"`
-	Others     []string `json:"others,omitempty"` // other singers of the same title in the library
-	Basis      []Fact   `json:"basis,omitempty"`
-	Layers     []Layer  `json:"layers"`
-	MS         int64    `json:"ms"`
+	Preview  bool   `json:"preview"` // watch-only: nothing was played
+	Decision string `json:"decision"`
+	Reason   string `json:"reason,omitempty"` // why Xiao AI keeps it
+	Source   string `json:"source,omitempty"` // library | kuwo | kugou | migu | netease | subsonic-*
+	Origin   string `json:"origin,omitempty"` // Subsonic 条目的来源分类标识（如 qq、qishui 等）
+	Title    string `json:"title,omitempty"`
+	Artist   string `json:"artist,omitempty"`
+	Path     string `json:"path,omitempty"`
+	TrackID  int64  `json:"track_id,omitempty"`
+	Online   string `json:"online,omitempty"` // key of the online song, to play it again
+	Cover    string `json:"cover,omitempty"`
+	Album    string `json:"album,omitempty"`
+	// Platform and PlatformName say which platform an online song came from, for the page.
+	Platform     string   `json:"platform,omitempty"`
+	PlatformName string   `json:"platform_name,omitempty"`
+	DurationMS   int64    `json:"duration_ms,omitempty"`
+	List         string   `json:"list,omitempty"` // the list that plays on after it
+	PlaylistID   string   `json:"playlist_id,omitempty"`
+	Ordered      bool     `json:"ordered,omitempty"`
+	Shuffled     bool     `json:"shuffled,omitempty"`
+	PositionMS   int64    `json:"position_ms,omitempty"`
+	Others       []string `json:"others,omitempty"` // other singers of the same title in the library
+	Basis        []Fact   `json:"basis,omitempty"`
+	Layers       []Layer  `json:"layers"`
+	MS           int64    `json:"ms"`
 
 	match *library.Match
 	found *online.Found
@@ -121,9 +124,20 @@ type Router struct {
 
 // Preference keys.
 const settingPrefix = "source."
+const settingOrder = "source.order"
 
-// LoadSettings applies stored source switches.
+// LoadSettings applies a stored order and the stored source switches.
 func (r *Router) LoadSettings(ctx context.Context, st *store.Store) {
+	// The order first: it decides which platform is tried before the others.
+	if v, err := st.Setting(ctx, settingOrder); err == nil && v != "" {
+		var names []string
+		for _, n := range strings.Split(v, ",") {
+			if n = strings.TrimSpace(n); n != "" {
+				names = append(names, n)
+			}
+		}
+		r.Online.SetOrder(names)
+	}
 	for _, h := range r.health() {
 		if v, err := st.Setting(ctx, settingPrefix+h.Source); err == nil && v != "" {
 			r.Online.SetEnabled(h.Source, v == "on")
@@ -152,6 +166,15 @@ func (r *Router) Quality() online.Quality {
 		return online.High
 	}
 	return r.Online.Quality()
+}
+
+// SetSourceOrder stores the order the platforms are asked in and applies it at once.
+func (r *Router) SetSourceOrder(ctx context.Context, st *store.Store, names []string) error {
+	if r.Online == nil {
+		return nil
+	}
+	r.Online.SetOrder(names)
+	return st.SetSetting(ctx, settingOrder, strings.Join(names, ","))
 }
 
 // SetSource switches an online source and remembers it.
@@ -205,10 +228,30 @@ func Readings(in intent.Intent) []online.Reading {
 			out = append(out[:2], online.Reading{Title: strings.Join(f[1:], " "), Artist: f[0]}, online.Reading{Title: in.Title})
 		}
 	}
-	// “汪峰的怒放的生命”有两个以上的“的”，听的时候没拆：多试一种，第一个“的”前面是歌手。
-	if a, t, ok := strings.Cut(in.Title, "的"); ok && strings.Contains(t, "的") {
+	// No space to split on, and the whole phrase reads as a title: "岛岛的风的轮廓" is 岛岛's
+	// 风的轮廓. Every 的 is tried, the first one first ("汪峰的怒放的生命" is 汪峰's
+	// 怒放的生命), and the plain title last.
+	if len(out) == 1 {
+		rs := []rune(in.Title)
+		var readings []online.Reading
+		for i := 1; i < len(rs)-1; i++ {
+			if rs[i] != '的' {
+				continue
+			}
+			artist, title := strings.TrimSpace(string(rs[:i])), strings.TrimSpace(string(rs[i+1:]))
+			if artist == "" || title == "" {
+				continue
+			}
+			readings = append(readings, online.Reading{Title: title, Artist: artist})
+		}
+		out = append(readings, out...)
+	} else if a, t, ok := strings.Cut(in.Title, "的"); ok && strings.Contains(t, "的") {
+		// “Beyond 的真的爱你”带空格先被拆过：第一个“的”前面是歌手，仍先试这一种。
 		if a, t = strings.TrimSpace(a), strings.TrimSpace(t); a != "" && t != "" {
-			out = append([]online.Reading{{Title: t, Artist: a}}, out...)
+			first := online.Reading{Title: t, Artist: a}
+			if len(out) == 0 || out[0] != first {
+				out = append([]online.Reading{first}, out...)
+			}
 		}
 	}
 	return out
@@ -376,7 +419,15 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 func (rt *Route) takeOnline(f *online.Found) {
 	c := f.Candidate
 	rt.Decision, rt.Source, rt.Origin, rt.Title, rt.Artist, rt.found, rt.Online = Online, c.Source, c.Origin, c.Title, c.Artist, f, c.Key
+	// The online source keeps the picture and the words: the page fetches them by this id.
+	if online.IsOnlineID(c.ID) {
+		rt.Cover = c.ID
+	}
+	rt.Platform, rt.PlatformName = online.PlatformOf(c.ID), online.LxName(online.PlatformOf(c.ID))
 	rt.DurationMS = f.Stream.Duration.Milliseconds()
+	if f.Unprobed {
+		rt.DurationMS = c.DurationMS // the listing's, as nothing was read to check it
+	}
 	// The platform's own picture and album go with it, so every place that shows the song
 	// (此刻, the lock screen, the queue) shows the same cover the list did.
 	if rt.Cover == "" {
@@ -386,15 +437,19 @@ func (rt *Route) takeOnline(f *online.Found) {
 		rt.Album = c.Album
 	}
 }
-
 func layer(o online.Outcome) Layer {
+
 	l := Layer{Name: o.Source, State: o.State, MS: o.MS, Detail: o.Detail, Candidates: []Candidate{}}
 	for _, c := range o.Candidates {
 		d := c.Why
 		if d == "" && c.Restricted {
 			d = "要会员"
 		}
-		l.Candidates = append(l.Candidates, Candidate{Title: c.Title, Also: c.Also, Artist: c.Artist, Origin: c.Origin, Detail: d, DurationMS: c.DurationMS, Cover: c.Cover})
+		cover := c.Cover
+		if cover == "" {
+			cover = onlineCover(c.ID)
+		}
+		l.Candidates = append(l.Candidates, Candidate{Title: c.Title, Also: c.Also, Artist: c.Artist, Origin: c.Origin, Detail: d, DurationMS: c.DurationMS, Cover: cover})
 	}
 	return l
 }
@@ -780,6 +835,14 @@ func (r *Route) Label() string {
 // ForTest is an online route for other packages' tests.
 func ForTest(title, artist string) *Route {
 	return &Route{Decision: Online, Source: "kuwo", Title: title, Artist: artist, Layers: []Layer{}, found: &online.Found{}}
+}
+
+// onlineCover is the picture id of an online song: only a source with its own ids has one.
+func onlineCover(id string) string {
+	if online.IsOnlineID(id) {
+		return id
+	}
+	return ""
 }
 
 // SetQueueForTest sets queue and order for tests in other packages.
